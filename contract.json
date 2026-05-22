@@ -7,13 +7,20 @@
     "technologies": { "method": "GET", "path": "/api/catalog/technologies" }
   },
   "sessions": {
-    "create": { "method": "POST", "path": "/api/session/create", "body": { "scenario": "string", "boot_state": "string|null", "concept_target": "string|null" }, "response": { "session_id": "string", "state": "string", "boot_time_ms": "number" } },
+    "create": { "method": "POST", "path": "/api/session/create", "body": { "scenario": "string", "boot_state": "string|null", "concept_target": "string|null" }, "response": { "session_id": "string", "state": "string", "boot_time_ms": "number", "addable_components": "string[]", "running_components": "string[]" } },
     "get": { "method": "GET", "path": "/api/session/{session_id}" },
     "apply_state": { "method": "POST", "path": "/api/session/{session_id}/state", "body": { "state": "string" }, "response": { "ok": "boolean", "state": "string" } },
     "destroy": { "method": "DELETE", "path": "/api/session/{session_id}", "response": { "ok": "boolean" } }
   },
   "metrics": {
-    "stream": { "method": "GET", "path": "/api/session/{session_id}/metrics", "type": "SSE", "interval_ms": 2000 }
+    "stream": {
+      "method": "GET", "path": "/api/session/{session_id}/metrics", "type": "SSE", "interval_ms": 2000,
+      "event_types": {
+        "metrics": "regular metric payload — includes optional running_components: string[] and addable_components: string[]",
+        "component_added": "{ type: 'component_added', component: string, status: 'running', opens_file: string|null }",
+        "component_removed": "{ type: 'component_removed', component: string }"
+      }
+    }
   },
   "interactive": {
     "terminal": { "method": "GET", "path": "/api/session/{session_id}/terminal/{service}", "type": "WebSocket" },
@@ -24,6 +31,10 @@
   "internals": {
     "redis": { "method": "GET", "path": "/api/session/{session_id}/internals/redis" },
     "postgres": { "method": "GET", "path": "/api/session/{session_id}/internals/postgres" }
+  },
+  "components": {
+    "add": { "method": "POST", "path": "/api/session/{session_id}/component", "body": { "component": "string" }, "response": { "ok": "boolean", "component": "string", "status": "string" } },
+    "remove": { "method": "DELETE", "path": "/api/session/{session_id}/component/{component}", "response": { "ok": "boolean", "component": "string" } }
   },
   "diagnose": { "method": "POST", "path": "/api/session/{session_id}/diagnose", "body": { "message": "string", "context": { "current_state": "string", "current_metrics": "object", "tier": "number", "concept_target": "string", "history": "array" } }, "response": { "reply": "string", "intent_detected": "string|null", "next_state": "string|null", "show_hint": "boolean" } },
   "traffic": { "method": "POST", "path": "/api/session/{session_id}/traffic", "body": { "virtual_users": "number" } }

@@ -107,12 +107,16 @@ async def create_session(body: CreateSessionBody):
         boot_time_ms = await session_manager.create_session(body.scenario, boot_state, session_id)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+    info = session_manager.get_session_info(session_id) or {}
     return {
         "session_id": session_id,
         "state": boot_state,
         "scenario": body.scenario,
         "concept_target": body.concept_target,
         "boot_time_ms": boot_time_ms,
+        "running_components": info.get("running_components", []),
+        "addable_components": info.get("addable_components", []),
+        "required_to_advance": info.get("required_to_advance", []),
     }
 
 
@@ -141,6 +145,64 @@ async def destroy_session(session_id: str):
     return {"ok": True}
 
 
+# ── Component Management ───────────────────────────────────────────────────────
+
+_sse_queues: dict[str, list] = {}  # session_id → list of pending SSE events
+
+
+def _enqueue_sse(session_id: str, event: dict) -> None:
+    """Queue a component lifecycle event for the session's SSE stream."""
+    if session_id not in _sse_queues:
+        _sse_queues[session_id] = []
+    _sse_queues[session_id].append(event)
+
+
+@app.post("/api/session/{session_id}/component")
+async def add_component(session_id: str, body: dict):
+    """Add a component to a running session.
+
+    Body: {"component": "redis"}
+    Returns: {"component": str, "status": "running", "opens_file": str}
+    """
+    if not session_manager.get_session_info(session_id):
+        raise HTTPException(status_code=404, detail="session not found")
+    component = body.get("component")
+    if not component:
+        raise HTTPException(status_code=422, detail="'component' field required")
+    try:
+        result = await session_manager.add_component(session_id, component)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        _enqueue_sse(session_id, {"type": "component_error", "component": component, "error": str(e)})
+        raise HTTPException(status_code=500, detail=str(e))
+    _enqueue_sse(session_id, {
+        "type": "component_added",
+        "component": result["component"],
+        "status": result["status"],
+        "opens_file": result["opens_file"],
+    })
+    return result
+
+
+@app.delete("/api/session/{session_id}/component/{component}")
+async def remove_component(session_id: str, component: str):
+    """Remove a component from a running session.
+
+    Returns: {"component": str, "status": "removed"}
+    """
+    if not session_manager.get_session_info(session_id):
+        raise HTTPException(status_code=404, detail="session not found")
+    try:
+        await session_manager.remove_component(session_id, component)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    _enqueue_sse(session_id, {"type": "component_removed", "component": component})
+    return {"component": component, "status": "removed"}
+
+
 # ── Metrics SSE ────────────────────────────────────────────────────────────────
 
 @app.get("/api/session/{session_id}/metrics")
@@ -153,6 +215,11 @@ async def metrics_stream(session_id: str):
 
         while True:
             try:
+                # Flush any queued component lifecycle events first
+                pending = _sse_queues.pop(session_id, [])
+                for event in pending:
+                    yield f"data: {json.dumps(event)}\n\n"
+
                 info = session_manager.get_session_info(session_id)
                 if not info:
                     yield f"data: {json.dumps({'error': 'session destroyed'})}\n\n"
@@ -162,6 +229,9 @@ async def metrics_stream(session_id: str):
                     data = await mc.collect(project)
                 else:
                     data = {"error": "no project", "ts": int(time.time() * 1000)}
+                # Always include current component state so frontend stays in sync
+                data["running_components"] = info.get("running_components", [])
+                data["addable_components"] = info.get("addable_components", [])
                 yield f"data: {json.dumps(data)}\n\n"
             except Exception as exc:
                 import logging
@@ -335,10 +405,10 @@ async def terminal_ws(websocket: WebSocket, session_id: str, service: str):
         await websocket.close(code=4004)
         return
 
-    project = info.get("project_name", f"sc_{session_id[:8]}")
+    project = info.get("project_name", f"sc_{session_id}")
     container_map = {"postgres": "postgres", "redis": "redis", "kafka": "kafka", "app": "app"}
-    container = container_map.get(service, service)
-    container_name = f"{project}-{container}-1"
+    component = container_map.get(service, service)
+    container_name = f"{project}_{component}"
 
     shell_map = {
         "postgres": ["psql", "-U", "postgres", "-d", "urlshortener"],
@@ -435,17 +505,17 @@ async def apply_config(session_id: str, body: ConfigBody):
 
     prefix = body.filename.split("/")[0]
     if prefix == "postgres":
-        container = f"{project}-postgres-1"
+        container = f"{project}_postgres"
         dest = "/var/lib/postgresql/data/" + body.filename.split("/", 1)[-1]
         reload_cmd = ["docker", "exec", container, "psql", "-U", "postgres", "-c", "SELECT pg_reload_conf();"]
         reloaded_service = "postgres"
     elif prefix == "redis":
-        container = f"{project}-redis-1"
+        container = f"{project}_redis"
         dest = "/etc/redis/" + body.filename.split("/", 1)[-1]
         reload_cmd = ["docker", "exec", container, "redis-cli", "CONFIG", "REWRITE"]
         reloaded_service = "redis"
     else:
-        container = f"{project}-app-1"
+        container = f"{project}_app"
         dest = f"/app/{body.filename}"
         reload_cmd = ["docker", "exec", container, "kill", "-HUP", "1"]
         reloaded_service = "app"

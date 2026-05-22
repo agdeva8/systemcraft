@@ -230,7 +230,59 @@ function ServiceNode({ id, data, isConnectable, selected }) {
   )
 }
 
-const nodeTypes = { service: ServiceNode }
+/* ── Ghost node — addable but not yet running ───────────────────── */
+function GhostNode({ id, data }) {
+  const [hovered, setHovered] = useState(false)
+  const { name, port, meta, onAdd, booting } = data
+
+  return (
+    <div
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      style={{
+        width: 175, borderRadius: '10px',
+        backgroundColor: `${C.bg3}88`,
+        border: `2px dashed ${C.ink4}55`,
+        padding: '10px 13px',
+        display: 'flex', flexDirection: 'column', gap: '6px',
+        position: 'relative', fontFamily: '"JetBrains Mono", monospace',
+        cursor: booting ? 'default' : 'pointer',
+        userSelect: 'none',
+        opacity: booting ? 0.6 : (hovered ? 0.7 : 0.4),
+        transition: 'opacity 0.2s ease, border-color 0.2s ease',
+        boxShadow: 'none',
+        borderColor: hovered && !booting ? `${C.accent}66` : `${C.ink4}55`,
+      }}
+      onClick={(e) => { e.stopPropagation(); if (!booting && onAdd) onAdd(id) }}
+      title={booting ? `${name} is starting…` : `Click to add ${name}`}
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div style={{ fontSize: '0.8125rem', color: C.ink3, fontWeight: 700 }}>{name}</div>
+        <div style={{ fontSize: '0.5rem', color: C.ink4 }}>{port}</div>
+      </div>
+      <div style={{ fontSize: '1.25rem', fontWeight: 700, color: C.ink4, lineHeight: 1.1, letterSpacing: '-0.02em' }}>
+        {booting
+          ? <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.75rem' }}>
+              <CircularProgress size={10} sx={{ color: C.ink4 }} /> starting…
+            </span>
+          : <span style={{ color: hovered ? C.accent : C.ink4, fontSize: '0.875rem', transition: 'color 0.15s' }}>
+              + Add
+            </span>
+        }
+      </div>
+      <div style={{ fontSize: '0.5rem', color: C.ink4, paddingTop: '6px', borderTop: `1px solid ${C.line1}22`, display: 'flex', justifyContent: 'space-between' }}>
+        <span>{meta?.[0]}</span><span>{meta?.[1]}</span>
+      </div>
+
+      <Handle id="left" type="source" position={Position.Left} isConnectable={false} style={{ opacity: 0, pointerEvents: 'none' }} />
+      <Handle id="right" type="source" position={Position.Right} isConnectable={false} style={{ opacity: 0, pointerEvents: 'none' }} />
+      <Handle id="top" type="source" position={Position.Top} isConnectable={false} style={{ opacity: 0, pointerEvents: 'none' }} />
+      <Handle id="bottom" type="source" position={Position.Bottom} isConnectable={false} style={{ opacity: 0, pointerEvents: 'none' }} />
+    </div>
+  )
+}
+
+const nodeTypes = { service: ServiceNode, ghost: GhostNode }
 const edgeTypes = { custom: CustomEdge }
 
 /* ── Shared inspector styles ───────────────────────────────────── */
@@ -464,7 +516,7 @@ function cpuStatus(cpu) {
   return 'ok'
 }
 
-function buildNodes(traffic, metrics, activeOptional = []) {
+function buildNodes(traffic, metrics, activeOptional = [], addableComps = [], runningComps = [], onAddComponent = null) {
   const m = metrics || {}
   const rps = m.rps ?? 0
   const appCpu = m.app_cpu
@@ -472,7 +524,13 @@ function buildNodes(traffic, metrics, activeOptional = []) {
   const dbMax = m.db_pool_size ?? 100
   const hitRatio = m.redis_hit_ratio
   const hasRedisMetrics = hitRatio != null || m.redis_memory_mb != null
-  const redisExpected = activeOptional.some(s => s.id === 'redis')
+
+  // Determine Redis visibility from both legacy activeOptional and new component arrays
+  const redisExpectedLegacy = activeOptional.some(s => s.id === 'redis')
+  const redisRunning = runningComps.includes('redis')
+  const redisBooting = runningComps.includes('redis:booting')
+  const redisAddable = addableComps.includes('redis')
+  const redisExpected = redisExpectedLegacy || redisRunning || redisBooting
 
   const nodes = [
     { id: 'client', type: 'service', position: { x: 30, y: 80 },
@@ -500,16 +558,30 @@ function buildNodes(traffic, metrics, activeOptional = []) {
         status: isPending ? 'pending' : (hitRatio != null && hitRatio >= 80 ? 'ok' : hitRatio != null ? 'warn' : 'ok'),
         meta: ['cache', hasRedisMetrics && m.redis_memory_mb != null ? `${m.redis_memory_mb}MB` : '64MB'],
       } })
+  } else if (redisAddable) {
+    // Ghost node — Redis is available to add but not yet running
+    nodes.push({ id: 'redis', type: 'ghost', position: { x: 290, y: 240 },
+      data: {
+        name: 'Redis', port: ':6379',
+        meta: ['cache', '64MB'],
+        booting: false,
+        onAdd: onAddComponent,
+      } })
   }
 
   return nodes
 }
 
-function buildEdges(metrics, activeOptional = []) {
+function buildEdges(metrics, activeOptional = [], addableComps = [], runningComps = []) {
   const m = metrics || {}
   const hasRedisMetrics = m.redis_hit_ratio != null || m.redis_memory_mb != null
-  const redisExpected = activeOptional.some(s => s.id === 'redis')
+  const redisExpectedLegacy = activeOptional.some(s => s.id === 'redis')
+  const redisRunning = runningComps.includes('redis') || runningComps.includes('redis:booting')
+  const redisAddable = addableComps.includes('redis')
+  const redisExpected = redisExpectedLegacy || redisRunning
   const showRedis = hasRedisMetrics || redisExpected
+  // Ghost redis — show a faint dashed edge hint, but no active connection edge
+  const showGhostRedisEdge = !showRedis && redisAddable
   const redisPending = redisExpected && !hasRedisMetrics
   const dbActive = m.db_pool_used ?? m.db_connections_active
   const dbMax = m.db_pool_size ?? 100
@@ -526,6 +598,13 @@ function buildEdges(metrics, activeOptional = []) {
       style: { stroke: redisPending ? C.ink4 : C.ok, strokeWidth: redisPending ? 1 : 1.5 },
       markerEnd: { type: MarkerType.ArrowClosed } })
     edges.push({ id: 'a-p', source: 'app', target: 'postgres', type: 'custom', data: { label: 'cache miss' }, style: { stroke: dbEdgeColor, strokeWidth: 1.5 }, markerEnd: { type: MarkerType.ArrowClosed } })
+  } else if (showGhostRedisEdge) {
+    // Ghost edge — very faint, no arrow, non-interactive hint
+    edges.push({ id: 'a-r-ghost', source: 'app', target: 'redis', type: 'custom',
+      data: { label: '' },
+      style: { stroke: `${C.ink4}33`, strokeWidth: 1 },
+      markerEnd: undefined })
+    edges.push({ id: 'a-p', source: 'app', target: 'postgres', type: 'custom', data: { label: 'all queries' }, style: { stroke: dbEdgeColor, strokeWidth: 2 }, markerEnd: { type: MarkerType.ArrowClosed } })
   } else {
     edges.push({ id: 'a-p', source: 'app', target: 'postgres', type: 'custom', data: { label: 'all queries' }, style: { stroke: dbEdgeColor, strokeWidth: 2 }, markerEnd: { type: MarkerType.ArrowClosed } })
   }
@@ -545,29 +624,33 @@ function footerMessage(metrics) {
 }
 
 export default function DiagramPanel({ traffic = 2340 }) {
-  const { metrics, scenario, currentState, transitioning, onTransitionState, sessionId } = useContext(SessionCtx)
+  const { metrics, scenario, currentState, transitioning, onTransitionState, sessionId, addableComponents, runningComponents, onAddComponent } = useContext(SessionCtx)
   const [inspectedId, setInspectedId] = useState(null)
   const [addAnchor, setAddAnchor] = useState(null)
 
   const addable = getAddableServices(scenario, currentState)
   const removable = getRemovableServices(scenario, currentState)
 
-  const initNodes = buildNodes(traffic, metrics, removable)
-  const initEdges = buildEdges(metrics, removable)
+  // Merge legacy addable services into addableComponents for ghost node display
+  const effectiveAddable = addableComponents ?? []
+  const effectiveRunning = runningComponents ?? []
+
+  const initNodes = buildNodes(traffic, metrics, removable, effectiveAddable, effectiveRunning, onAddComponent)
+  const initEdges = buildEdges(metrics, removable, effectiveAddable, effectiveRunning)
   const [nodes, setNodes, onNodesChange] = useNodesState(initNodes)
   const [edges, setEdges, onEdgesChange] = useEdgesState(initEdges)
 
   useEffect(() => {
     setNodes(prev => {
-      const fresh = buildNodes(traffic, metrics, removable)
+      const fresh = buildNodes(traffic, metrics, removable, effectiveAddable, effectiveRunning, onAddComponent)
       return fresh.map(fn => {
         const existing = prev.find(p => p.id === fn.id)
         if (existing) return { ...existing, data: { ...existing.data, ...fn.data } }
         return fn
       })
     })
-    setEdges(buildEdges(metrics, removable))
-  }, [metrics, traffic, currentState])
+    setEdges(buildEdges(metrics, removable, effectiveAddable, effectiveRunning))
+  }, [metrics, traffic, currentState, addableComponents, runningComponents])
 
   // History stack — only push on intentional structural changes
   const historyRef = useRef([{ nodes: initNodes, edges: initEdges }])
@@ -615,9 +698,15 @@ export default function DiagramPanel({ traffic = 2340 }) {
   const decoratedNodes = useMemo(
     () => nodes.map(n => ({
       ...n,
-      data: { ...n.data, onDelete: handleNodeDelete, deletable: removableIds.has(n.id) },
+      data: {
+        ...n.data,
+        onDelete: handleNodeDelete,
+        deletable: removableIds.has(n.id),
+        // Inject fresh onAdd for ghost nodes so they always have the current callback
+        ...(n.type === 'ghost' ? { onAdd: onAddComponent ?? n.data.onAdd } : {}),
+      },
     })),
-    [nodes, handleNodeDelete, currentState]
+    [nodes, handleNodeDelete, onAddComponent, currentState]
   )
   const decoratedEdges = useMemo(
     () => edges.map(e => ({ ...e, data: { ...(e.data || {}), onDelete: handleEdgeDelete } })),
@@ -649,8 +738,9 @@ export default function DiagramPanel({ traffic = 2340 }) {
     pushHistory(nodes, updated)
   }, [edges, nodes, pushHistory])
 
-  // Single-click opens inspector
+  // Single-click opens inspector — ghost nodes handle their own click (add component)
   const onNodeClick = useCallback((_, node) => {
+    if (node.type === 'ghost') return
     setInspectedId(node.id)
   }, [])
 
@@ -718,7 +808,13 @@ export default function DiagramPanel({ traffic = 2340 }) {
                   key={svc.id}
                   onClick={() => {
                     setAddAnchor(null)
-                    onTransitionState(svc.addState)
+                    // Use addComponent API if the component is in the addable list from backend,
+                    // otherwise fall back to legacy state transition
+                    if (effectiveAddable.includes(svc.id) && onAddComponent) {
+                      onAddComponent(svc.id)
+                    } else {
+                      onTransitionState(svc.addState)
+                    }
                   }}
                 >
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>

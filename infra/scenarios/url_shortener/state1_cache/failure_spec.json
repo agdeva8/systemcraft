@@ -1,12 +1,63 @@
 {
   "state": "state1_cache",
-  "target_rps": 3000,
-  "failure_mode": "none_healthy",
-  "checks": {
-    "redis_hit_ratio_percent": { "op": ">", "value": 88 },
-    "db_cpu_percent": { "op": "<", "value": 20 },
-    "latency_p99_ms": { "op": "<", "value": 15 },
-    "error_rate_percent": { "op": "=", "value": 0 }
+  "description": "Redis cache-aside added. DB pool shrunk to 5. Cache hit ratio >88% keeps DB load low. Fixed CACHE_TTL=300 will cause all keys to expire simultaneously at t=4min, seeding the thundering herd.",
+  "components": {
+    "running": ["postgres", "app", "prometheus", "redis"],
+    "addable": [],
+    "required_to_advance": []
   },
-  "note": "Cache working correctly. All metrics green. This is the healthy baseline before thundering herd is introduced."
+  "machine_config": {
+    "postgres": {
+      "image": "postgres:15-alpine",
+      "memory_mb": 128,
+      "nano_cpus": 250000000,
+      "environment": {
+        "POSTGRES_DB": "urlshortener",
+        "POSTGRES_USER": "postgres",
+        "POSTGRES_PASSWORD": "postgres"
+      },
+      "postgres_config": {
+        "listen_addresses": "*",
+        "max_connections": "20",
+        "shared_buffers": "32MB",
+        "effective_cache_size": "128MB",
+        "work_mem": "2MB",
+        "maintenance_work_mem": "16MB",
+        "log_min_duration_statement": "100",
+        "log_connections": "on",
+        "log_disconnections": "on"
+      }
+    },
+    "redis": {
+      "image": "redis:7-alpine",
+      "memory_mb": 64,
+      "nano_cpus": 250000000,
+      "config_src": "infra/shared/redis/redis.conf"
+    },
+    "app": {
+      "image": null,
+      "build_context": "../../app",
+      "memory_mb": 128,
+      "nano_cpus": 250000000,
+      "environment": {
+        "DATABASE_URL": "postgresql://postgres:postgres@sc_{session_id}_postgres:5432/urlshortener",
+        "DB_POOL_SIZE": "5",
+        "DB_MAX_OVERFLOW": "0",
+        "REDIS_URL": "redis://sc_{session_id}_redis:6379"
+      }
+    },
+    "prometheus": {
+      "image": "prom/prometheus:v2.45.0",
+      "memory_mb": 64,
+      "nano_cpus": 100000000,
+      "config_src": "infra/prometheus/scrape_config.yml"
+    }
+  },
+  "failure_thresholds": {
+    "redis_hit_ratio_gt": 88,
+    "db_cpu_pct_lt": 20,
+    "latency_p99_ms_lt": 15,
+    "error_rate_pct_eq": 0
+  },
+  "note": "Cache working correctly. Fixed TTL=300 seeds thundering herd — all keys expire at once at t=4min."
 }

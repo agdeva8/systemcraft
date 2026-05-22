@@ -25,7 +25,7 @@ systemcraft_build_plan.md   ← Week-by-week timeline.
 
 backend/
   main.py                   ← FastAPI app entry point. All routes.
-  session_manager.py        ← Docker Compose lifecycle (create, state transition, destroy).
+  session_manager.py        ← Session lifecycle: create network + boot component machines, add/remove/replace machines, destroy session. Production = Fly Machines API. Local dev = Docker SDK. Interface is the same either way.
   metrics_collector.py      ← Prometheus scrape → SSE stream.
   catalog_data.py           ← Concept catalog data access.
   internals/                ← Per-datastore parsers (postgres, redis; cassandra/kafka/es missing).
@@ -75,27 +75,45 @@ docs/                       ← You are here.
 
 ## How to Run the Thing
 
+### Local dev (Docker)
+
 ```bash
-# Prerequisites: Docker 24+ (Compose v2), Python 3.11+, Node 18+, k6, ANTHROPIC_API_KEY
+# Prerequisites: Docker 24+, Python 3.11+, Node 18+, k6, ANTHROPIC_API_KEY
 
-# 1. Boot a scenario state (url_shortener state0 as example)
-docker compose -p sc-dev \
-  -f infra/scenarios/url_shortener/state0_baseline/docker-compose.yml \
-  up -d --wait
-
-# 2. Backend
+# 1. Backend (SESSION_BACKEND=docker routes session_manager to Docker SDK)
 cd backend && pip install -r requirements.txt
-uvicorn main:app --reload
+SESSION_BACKEND=docker uvicorn main:app --reload
 
-# 3. Frontend
+# 2. Frontend
 cd systemcraftUI && npm install && npm run dev
 # Opens at http://localhost:5173
 
-# 4. Run load test (in a separate terminal)
+# 3. Create a session via the API (session_manager boots containers directly)
+curl -X POST http://localhost:8000/session/create \
+  -H "Content-Type: application/json" \
+  -d '{"scenario": "url_shortener", "boot_state": "state0_baseline"}'
+
+# 4. Run load test against the session
 k6 run infra/scenarios/url_shortener/state0_baseline/k6_script.js
 
-# 5. Tear down
-docker compose -p sc-dev down -v   # -v is required — clears volumes
+# 5. Destroy session (or let the 45-min TTL fire)
+curl -X DELETE http://localhost:8000/session/{session_id}
+
+# 6. Manual cleanup if a session leaked
+docker ps --filter "name=sc_" --format "{{.Names}}" | xargs docker stop | xargs docker rm
+docker network ls --filter "name=sc_" --format "{{.Name}}" | xargs docker network rm
+```
+
+### Production (Fly Machines)
+
+```bash
+# Prerequisites: flyctl installed, FLY_API_TOKEN set, ANTHROPIC_API_KEY set
+
+# Deploy backend
+fly deploy --config fly.toml
+
+# Backend connects to Fly Machines API automatically when SESSION_BACKEND=fly (default in prod)
+# Frontend is a static Vite build — deploy to Vercel or Fly static hosting
 ```
 
 ---
@@ -108,18 +126,21 @@ docker compose -p sc-dev down -v   # -v is required — clears volumes
 
 2. **`llm/socratic_system_prompt.txt` constraints are non-negotiable** — one question per response, max 3 sentences, references specific metric values, never explains. If you tune the prompt, verify all 4 constraints hold across 20+ diverse inputs before merging.
 
-3. **Always tear down Docker sessions with `-v`** — leftover volumes cause state pollution. This is not optional.
+3. **Session machine naming convention: `sc_{session_id}_{component}`** — every machine/container for a session follows this prefix. Session teardown kills everything matching `sc_{session_id}_*`. Do not name machines any other way or teardown will miss them.
 
 4. **KB content lives in `knowledge-base/md/`** — never use the HTML originals for LLM context or in-app rendering.
 
-5. **The failure specs are engineered, not discovered** — do not run infra changes and eyeball results. Every scenario state has a `failure_spec.json`. Run the verification checklist in `CLAUDE.md` after any infra change.
+5. **The failure specs are engineered, not discovered** — do not run infra changes and eyeball results. Every scenario state has a `failure_spec.json` with a `machine_config` block. The session manager reads this to know what resource limits to apply. Run the verification checklist in `CLAUDE.md` after any infra change.
 
 ### Conventions
 
-- New scenarios follow the exact directory structure of `url_shortener`: `infra/scenarios/{name}/{state}/` with `docker-compose.yml`, `k6_script.js`, and `failure_spec.json`.
+- New scenarios live at `infra/scenarios/{name}/` with a `failure_spec.json` per state. No docker-compose.yml — resource constraints and component lists (`running`, `addable`, `required_to_advance`) live in `failure_spec.json` and are applied by the session manager at runtime.
 - Any new learnable concept must be added to `knowledge-base/concept_catalog.json` before the frontend can route to it.
-- Session isolation: each session is one Docker Compose project (`sc_{session_id}`). Do not share state across sessions.
+- Session isolation: each session is an isolated network (`sc_{session_id}`) with containers inside it. Never share state or networks across sessions.
 - The internals parsers in `backend/internals/` are per-datastore. When adding a new datastore scenario, write the parser before wiring the frontend internals window.
+- `SESSION_BACKEND=docker` for local dev, `SESSION_BACKEND=fly` for production. The session manager interface (`create_session`, `add_component`, `remove_component`, `destroy_session`) must not diverge between backends.
+- `add_component()` must validate the component is in the state's `addable` list before booting — return 400 otherwise. Never boot an arbitrary component.
+- Each scenario's app code lives in `infra/scenarios/{name}/app/`. It must use env-activated modules (`integrations/cache.py` etc.) — no hardcoded component assumptions. If `REDIS_URL` is not set, the app must run correctly without Redis.
 
 ---
 
@@ -127,11 +148,11 @@ docker compose -p sc-dev down -v   # -v is required — clears volumes
 
 ### "I want to fix the metrics accuracy issue"
 
-1. Boot `url_shortener/state0_baseline` + backend
+1. Run locally with `SESSION_BACKEND=docker`: create a session, boot `url_shortener/state0_baseline`
 2. Drive traffic: `k6 run infra/scenarios/url_shortener/state0_baseline/k6_script.js`
 3. Open the SSE stream directly: `curl -N http://localhost:8000/session/{id}/metrics`
-4. Compare values to raw: `psql -h localhost -U postgres -c "SELECT count(*), state FROM pg_stat_activity GROUP BY state;"` and `redis-cli INFO stats`
-5. Trace discrepancy to `metrics_collector.py` or the Prometheus exporter config in the Docker Compose file
+4. Compare values to raw: `docker exec sc_{session_id}_postgres psql -U postgres -c "SELECT count(*), state FROM pg_stat_activity GROUP BY state;"` and `docker exec sc_{session_id}_redis redis-cli INFO stats`
+5. Trace discrepancy to `metrics_collector.py` or the Prometheus exporter config — the Prometheus container scrapes component containers by name on the session network
 
 ### "I want to build the concept-first route"
 
@@ -144,13 +165,57 @@ docker compose -p sc-dev down -v   # -v is required — clears volumes
 ### "I want to add a new scenario"
 
 Follow the build order in `CLAUDE.md` exactly:
-1. Write the Docker Compose states (start with `state0_baseline`)
-2. Write the k6 load script
-3. Write the `failure_spec.json`
-4. Boot and verify the failure spec — do not proceed until it matches
-5. Write the internals parser if the scenario uses a new datastore
-6. Add concepts to `concept_catalog.json`
-7. Extend the frontend scenario selector
+1. Create `infra/scenarios/{name}/` directory
+2. Write a `failure_spec.json` per state. Each spec must include:
+   - `running` — components auto-booted at state start (always includes `app`, `postgres`, `prometheus`)
+   - `addable` — components the user can add (shown as ghost nodes); only what makes sense for this scenario
+   - `required_to_advance` — subset of `addable` that must be running before the next state unlocks
+   - `machine_config` per component — Docker image, memory, CPU, env vars
+   - `failure_thresholds` — the metric values that confirm the failure spec is working
+3. Write the app code in `infra/scenarios/{name}/app/` using env-activated modules. App must run correctly with only Postgres (no other components set).
+4. Write the k6 load script (`k6_script.js`) per state
+5. Boot the state locally (`SESSION_BACKEND=docker`) and verify failure thresholds match
+6. Do not proceed until verified
+7. Write the internals parser in `backend/internals/` if the scenario uses a new datastore
+8. Add concepts to `knowledge-base/concept_catalog.json`
+9. Add component registry entries to `infra/component_registry.json` for any new components
+10. Extend the frontend scenario selector
+
+**No docker-compose.yml files.** `failure_spec.json` is the single source of truth for what runs, what's addable, and what resource limits apply.
+
+### "I want to rewrite session_manager.py"
+
+The target interface — both Docker and Fly backends must implement these:
+
+```python
+create_session(session_id: str, scenario: str, boot_state: str) -> None
+    # Creates network sc_{session_id}
+    # Boots app + postgres machines from failure_spec.json machine_config
+    # Names machines sc_{session_id}_app, sc_{session_id}_postgres, etc.
+
+add_component(session_id: str, component: str, config: dict) -> None
+    # Boots one new machine on the session network
+    # Injects env vars into app machine, hot-reloads it
+
+remove_component(session_id: str, component: str) -> None
+    # Stops and deletes one machine, leaves others running
+
+replace_component(session_id: str, component: str, new_config: dict) -> None
+    # Stop + delete + re-boot with new resource limits (e.g. change max_connections)
+
+destroy_session(session_id: str) -> None
+    # Stops and deletes all machines matching sc_{session_id}_*
+    # Removes the session network
+
+exec_in_component(session_id: str, component: str) -> WebSocket
+    # Docker: docker exec into the container
+    # Fly: fly ssh console into the machine
+    # Used by terminal_manager.py for the psql/redis-cli terminal tabs
+```
+
+**Install:** `pip install docker` for Docker SDK, `httpx` for Fly Machines API (simple REST calls to `https://api.machines.dev/v1/`).  
+**Switch:** `SESSION_BACKEND` env var — `docker` or `fly`. Default to `docker` in dev, `fly` in prod.  
+**Auth:** Fly requires `FLY_API_TOKEN` env var and a pre-created Fly app per deploy.
 
 ### "I want to tune the Socratic loop"
 

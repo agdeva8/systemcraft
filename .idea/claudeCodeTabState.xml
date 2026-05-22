@@ -1,17 +1,22 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project version="4">
   <component name="ClaudeCodeTabState">
+    <option name="tabNames">
+      <map>
+        <entry key="3" value="Complete" />
+      </map>
+    </option>
     <option name="tabSessions">
       <map>
         <entry key="0">
           <value>
             <TabSessionState>
               <option name="provider" value="claude" />
-              <option name="sessionId" value="57784453-a09c-425a-b811-c34f50b9021c" />
+              <option name="sessionId" value="077563ea-f5c1-49dd-a8a3-62d0629a9173" />
               <option name="cwd" value="$PROJECT_DIR$" />
-              <option name="model" value="claude-sonnet-4-6" />
+              <option name="model" value="claude-sonnet-4-6[1m]" />
               <option name="permissionMode" value="bypassPermissions" />
-              <option name="reasoningEffort" value="medium" />
+              <option name="reasoningEffort" value="high" />
             </TabSessionState>
           </value>
         </entry>
@@ -19,9 +24,9 @@
           <value>
             <TabSessionState>
               <option name="provider" value="claude" />
-              <option name="sessionId" value="c9f61b8d-bcc9-45b1-a322-03e6e56b5f50" />
+              <option name="sessionId" value="3687fd21-8fce-47d8-8786-6221cac844a2" />
               <option name="cwd" value="$PROJECT_DIR$" />
-              <option name="model" value="claude-opus-4-6" />
+              <option name="model" value="claude-sonnet-4-6" />
               <option name="permissionMode" value="bypassPermissions" />
               <option name="reasoningEffort" value="medium" />
             </TabSessionState>
@@ -31,11 +36,11 @@
           <value>
             <TabSessionState>
               <option name="provider" value="claude" />
-              <option name="sessionId" value="51a52964-d683-4a09-bf76-a1d70b02a9a1" />
+              <option name="sessionId" value="cadc81a5-0d5d-40a8-8db3-5ed103ea685d" />
               <option name="cwd" value="$PROJECT_DIR$" />
-              <option name="model" value="claude-sonnet-4-6" />
+              <option name="model" value="claude-haiku-4-5" />
               <option name="permissionMode" value="bypassPermissions" />
-              <option name="reasoningEffort" value="medium" />
+              <option name="reasoningEffort" value="high" />
             </TabSessionState>
           </value>
         </entry>
@@ -43,11 +48,11 @@
           <value>
             <TabSessionState>
               <option name="provider" value="claude" />
-              <option name="sessionId" value="4fd83248-0a0a-4a1e-9164-2bf2e9c3aa75" />
+              <option name="sessionId" value="9e397daa-4a3d-45a8-a801-1c5c57b232a9" />
               <option name="cwd" value="$PROJECT_DIR$" />
-              <option name="model" value="claude-opus-4-6" />
+              <option name="model" value="claude-sonnet-4-6" />
               <option name="permissionMode" value="bypassPermissions" />
-              <option name="reasoningEffort" value="medium" />
+              <option name="reasoningEffort" value="high" />
             </TabSessionState>
           </value>
         </entry>
@@ -55,76 +60,15 @@
           <value>
             <TabSessionState>
               <option name="provider" value="claude" />
-              <option name="sessionId" value="0d7cd116-1b89-4294-a25a-9be67f4d08ec" />
               <option name="cwd" value="$PROJECT_DIR$" />
               <option name="model" value="claude-sonnet-4-6" />
               <option name="permissionMode" value="bypassPermissions" />
-              <option name="reasoningEffort" value="medium" />
-            </TabSessionState>
-          </value>
-        </entry>
-        <entry key="5">
-          <value>
-            <TabSessionState>
-              <option name="provider" value="claude" />
-              <option name="sessionId" value="e1f97798-f752-49f3-85b4-46e6e51eb755" />
-              <option name="cwd" value="$PROJECT_DIR$" />
-              <option name="model" value="claude-sonnet-4-6" />
-              <option name="permissionMode" value="bypassPermissions" />
-              <option name="reasoningEffort" value="medium" />
-            </TabSessionState>
-          </value>
-        </entry>
-        <entry key="6">
-          <value>
-            <TabSessionState>
-              <option name="provider" value="claude" />
-              <option name="sessionId" value="c7a8a793-0307-4c78-be3d-42f77b18287b" />
-              <option name="cwd" value="$PROJECT_DIR$" />
-              <option name="model" value="claude-sonnet-4-6" />
-              <option name="permissionMode" value="bypassPermissions" />
-              <option name="reasoningEffort" value="medium" />
-            </TabSessionState>
-          </value>
-        </entry>
-        <entry key="7">
-          <value>
-            <TabSessionState>
-              <option name="provider" value="claude" />
-              <option name="sessionId" value="df1407cb-3f39-4d1d-9169-8a4553887199" />
-              <option name="cwd" value="$PROJECT_DIR$" />
-              <option name="model" value="claude-sonnet-4-6" />
-              <option name="permissionMode" value="bypassPermissions" />
-              <option name="reasoningEffort" value="medium" />
-            </TabSessionState>
-          </value>
-        </entry>
-        <entry key="8">
-          <value>
-            <TabSessionState>
-              <option name="provider" value="claude" />
-              <option name="sessionId" value="c911ba88-f25e-4783-95a9-fd6bd5efde40" />
-              <option name="cwd" value="$PROJECT_DIR$" />
-              <option name="model" value="claude-sonnet-4-6" />
-              <option name="permissionMode" value="bypassPermissions" />
-              <option name="reasoningEffort" value="medium" />
-            </TabSessionState>
-          </value>
-        </entry>
-        <entry key="9">
-          <value>
-            <TabSessionState>
-              <option name="provider" value="claude" />
-              <option name="sessionId" value="8f6ee6b8-6312-41b0-a5ae-6bf941720e36" />
-              <option name="cwd" value="$PROJECT_DIR$" />
-              <option name="model" value="claude-sonnet-4-6" />
-              <option name="permissionMode" value="bypassPermissions" />
-              <option name="reasoningEffort" value="medium" />
+              <option name="reasoningEffort" value="high" />
             </TabSessionState>
           </value>
         </entry>
       </map>
     </option>
-    <option name="tabCount" value="10" />
+    <option name="tabCount" value="5" />
   </component>
 </project>

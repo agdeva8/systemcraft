@@ -29,8 +29,20 @@ async def _exec(args: list[str], timeout: float = 5.0) -> Optional[str]:
         return None
 
 
+def _app_container(project: str) -> str:
+    """Return the app container name for a given project prefix.
+
+    New model: sc_{session_id}_app   (no -1 suffix)
+    Old model: {project}-app-1       (Docker Compose naming)
+    We detect which convention is in use by the project name format.
+    """
+    # New SDK model: project == "sc_{session_id}", container == "sc_{session_id}_app"
+    return f"{project}_app"
+
+
 async def get_app_port(project: str) -> Optional[int]:
-    out = await _exec(["docker", "port", f"{project}-app-1", "8080"])
+    container = _app_container(project)
+    out = await _exec(["docker", "port", container, "8080"])
     if not out:
         return None
     m = re.search(r":(\d+)", out.strip().split("\n")[0])
@@ -63,8 +75,10 @@ def _parse_redis_info(text: str) -> dict:
 
 
 async def get_container_cpu(project: str, service: str) -> Optional[float]:
+    # New naming: sc_{session_id}_{service}  e.g. sc_abc123_postgres
+    container_name = f"{project}_{service}"
     out = await _exec([
-        "docker", "stats", f"{project}-{service}-1",
+        "docker", "stats", container_name,
         "--no-stream", "--format", "{{.CPUPerc}}"
     ])
     if not out:
@@ -152,7 +166,7 @@ async def collect(project: str) -> dict:
 
 
 async def postgres_internals(project: str) -> dict:
-    container = f"{project}-postgres-1"
+    container = f"{project}_postgres"
     psql = ["docker", "exec", container, "psql", "-U", "postgres", "-d", "urlshortener", "-t", "-c"]
 
     active_out, waiting_out, max_out, queries_out, hit_rate_out, db_cpu = await asyncio.gather(
@@ -205,7 +219,8 @@ async def postgres_internals(project: str) -> dict:
 
 
 async def redis_internals(project: str) -> dict:
-    out = await _exec(["docker", "exec", f"{project}-redis-1", "redis-cli", "INFO", "all"])
+    redis_container = f"{project}_redis"
+    out = await _exec(["docker", "exec", redis_container, "redis-cli", "INFO", "all"])
     if not out:
         return {"available": False, "error": "redis unreachable or not running"}
 
@@ -215,17 +230,17 @@ async def redis_internals(project: str) -> dict:
     total = hits + misses
     hit_ratio = hits / total * 100 if total > 0 else None
 
-    keyspace_out = await _exec(["docker", "exec", f"{project}-redis-1", "redis-cli", "KEYS", "*"])
+    keyspace_out = await _exec(["docker", "exec", redis_container, "redis-cli", "KEYS", "*"])
     keys = []
     if keyspace_out:
         for k in keyspace_out.strip().splitlines()[:10]:
             k = k.strip()
             if k:
-                ttl_out = await _exec(["docker", "exec", f"{project}-redis-1", "redis-cli", "TTL", k])
+                ttl_out = await _exec(["docker", "exec", redis_container, "redis-cli", "TTL", k])
                 ttl = int(ttl_out.strip()) if ttl_out and ttl_out.strip().lstrip("-").isdigit() else -1
                 keys.append({"key": k, "ttl_seconds": ttl})
 
-    mem_limit_out = await _exec(["docker", "exec", f"{project}-redis-1", "redis-cli", "CONFIG", "GET", "maxmemory"])
+    mem_limit_out = await _exec(["docker", "exec", redis_container, "redis-cli", "CONFIG", "GET", "maxmemory"])
     mem_limit_mb = 64
     if mem_limit_out:
         lines = mem_limit_out.strip().splitlines()

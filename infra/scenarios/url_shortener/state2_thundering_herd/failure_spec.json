@@ -1,18 +1,70 @@
 {
   "state": "state2_thundering_herd",
-  "trigger_time_seconds": 240,
-  "failure_mode": "thundering_herd_on_ttl_expiry",
-  "checks": {
+  "description": "Same components as state1_cache but CACHE_TTL=300 forces all keys to expire at the same moment. At t=4min, 500+ simultaneous Postgres hits spike DB CPU and p99 latency. System recovers as cache rebuilds.",
+  "components": {
+    "running": ["postgres", "app", "prometheus", "redis"],
+    "addable": [],
+    "required_to_advance": []
+  },
+  "machine_config": {
+    "postgres": {
+      "image": "postgres:15-alpine",
+      "memory_mb": 128,
+      "nano_cpus": 250000000,
+      "environment": {
+        "POSTGRES_DB": "urlshortener",
+        "POSTGRES_USER": "postgres",
+        "POSTGRES_PASSWORD": "postgres"
+      },
+      "postgres_config": {
+        "listen_addresses": "*",
+        "max_connections": "20",
+        "shared_buffers": "32MB",
+        "effective_cache_size": "128MB",
+        "work_mem": "2MB",
+        "maintenance_work_mem": "16MB",
+        "log_min_duration_statement": "100",
+        "log_connections": "on",
+        "log_disconnections": "on"
+      }
+    },
+    "redis": {
+      "image": "redis:7-alpine",
+      "memory_mb": 64,
+      "nano_cpus": 250000000,
+      "config_src": "infra/shared/redis/redis.conf"
+    },
+    "app": {
+      "image": null,
+      "build_context": "../../app",
+      "memory_mb": 128,
+      "nano_cpus": 250000000,
+      "environment": {
+        "DATABASE_URL": "postgresql://postgres:postgres@sc_{session_id}_postgres:5432/urlshortener",
+        "DB_POOL_SIZE": "5",
+        "DB_MAX_OVERFLOW": "0",
+        "REDIS_URL": "redis://sc_{session_id}_redis:6379",
+        "CACHE_TTL": "300"
+      }
+    },
+    "prometheus": {
+      "image": "prom/prometheus:v2.45.0",
+      "memory_mb": 64,
+      "nano_cpus": 100000000,
+      "config_src": "infra/prometheus/scrape_config.yml"
+    }
+  },
+  "failure_thresholds": {
     "at_ttl_expiry": {
-      "db_cpu_percent": { "op": ">", "value": 70 },
-      "latency_p99_ms": { "op": ">", "value": 400 },
-      "db_connections_active": { "op": ">", "value": 80 },
-      "redis_hit_ratio_percent": { "op": "<", "value": 10 }
+      "db_cpu_pct_gt": 70,
+      "latency_p99_ms_gt": 400,
+      "db_connections_active_gt": 80,
+      "redis_hit_ratio_pct_lt": 10
     },
     "after_cache_rebuild_60s": {
-      "db_cpu_percent": { "op": "<", "value": 20 },
-      "latency_p99_ms": { "op": "<", "value": 20 },
-      "redis_hit_ratio_percent": { "op": ">", "value": 85 }
+      "db_cpu_pct_lt": 20,
+      "latency_p99_ms_lt": 20,
+      "redis_hit_ratio_pct_gt": 85
     }
   },
   "note": "Spike is transient. System recovers as cache rebuilds. Fix: stagger TTL with random.randint(240, 360)."

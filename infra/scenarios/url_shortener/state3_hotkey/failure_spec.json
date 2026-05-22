@@ -1,14 +1,64 @@
 {
   "state": "state3_hotkey",
-  "target_rps": 3000,
-  "failure_mode": "hot_key_redis_cpu_saturation",
-  "hot_key": "viral001",
-  "hot_key_traffic_pct": 80,
-  "checks": {
-    "redis_cpu_sys": { "op": ">", "value": 0.8 },
-    "hot_key_request_pct": { "op": ">", "value": 70 },
-    "latency_p99_ms": { "op": ">", "value": 20 },
-    "db_cpu_percent": { "op": "<", "value": 15 }
+  "description": "HOT_KEY=viral001 causes 80% of traffic to hit one Redis key. Redis single-threaded CPU saturates. Fix: in-process L1 cache for top-N hot keys.",
+  "components": {
+    "running": ["postgres", "app", "prometheus", "redis"],
+    "addable": [],
+    "required_to_advance": []
+  },
+  "machine_config": {
+    "postgres": {
+      "image": "postgres:15-alpine",
+      "memory_mb": 128,
+      "nano_cpus": 250000000,
+      "environment": {
+        "POSTGRES_DB": "urlshortener",
+        "POSTGRES_USER": "postgres",
+        "POSTGRES_PASSWORD": "postgres"
+      },
+      "postgres_config": {
+        "listen_addresses": "*",
+        "max_connections": "20",
+        "shared_buffers": "32MB",
+        "effective_cache_size": "128MB",
+        "work_mem": "2MB",
+        "maintenance_work_mem": "16MB",
+        "log_min_duration_statement": "100",
+        "log_connections": "on",
+        "log_disconnections": "on"
+      }
+    },
+    "redis": {
+      "image": "redis:7-alpine",
+      "memory_mb": 64,
+      "nano_cpus": 250000000,
+      "config_src": "infra/shared/redis/redis.conf"
+    },
+    "app": {
+      "image": null,
+      "build_context": "../../app",
+      "memory_mb": 128,
+      "nano_cpus": 250000000,
+      "environment": {
+        "DATABASE_URL": "postgresql://postgres:postgres@sc_{session_id}_postgres:5432/urlshortener",
+        "DB_POOL_SIZE": "5",
+        "DB_MAX_OVERFLOW": "0",
+        "REDIS_URL": "redis://sc_{session_id}_redis:6379",
+        "HOT_KEY": "viral001"
+      }
+    },
+    "prometheus": {
+      "image": "prom/prometheus:v2.45.0",
+      "memory_mb": 64,
+      "nano_cpus": 100000000,
+      "config_src": "infra/prometheus/scrape_config.yml"
+    }
+  },
+  "failure_thresholds": {
+    "redis_cpu_sys_gt": 0.8,
+    "hot_key_request_pct_gt": 70,
+    "latency_p99_ms_gt": 20,
+    "db_cpu_pct_lt": 15
   },
   "note": "Redis single-threaded CPU saturates on one key. Fix: add in-process L1 cache for top-N hot keys."
 }

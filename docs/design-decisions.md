@@ -26,23 +26,108 @@ Every non-obvious architectural or product choice, with the reasoning behind it.
 
 ---
 
-### One Docker Compose project per session
+### Fly Machines API for production session isolation
 
-**Decision:** Each user session = one isolated Docker Compose project (`sc_{session_id}`). Destroyed with `-v` on session end or after 45-minute TTL.
+**Decision:** Production sessions run on [Fly Machines API](https://fly.io/docs/machines/api/) — each component (Postgres, Redis, Kafka, etc.) is an individual Fly Machine (a Firecracker microVM). Local development uses Docker directly.
 
-**Why:** Port and volume collisions when multiple users run simultaneously. Session isolation is not optional — two users at `state2_thundering_herd` at the same time must not affect each other's metrics.
+**Why:** Fly Machines give Firecracker-level VM isolation (same as AWS Lambda) without building a custom orchestrator. Docker images work directly — Fly converts them to rootfs automatically. The Machines API is a clean REST interface to boot/stop/destroy VMs with resource limits, and Fly handles private networking between machines in the same app.
 
-**Trade-off accepted:** Higher memory usage per session. Mitigated by the 45-minute TTL and `-v` cleanup.
+**Why not raw Firecracker:** You'd spend 6–8 weeks building what Fly already built (rootfs pipeline, TAP devices, kernel management, console proxy). Fly's API is a 1–2 week integration instead.
+
+**Why not Docker only:** Docker uses kernel namespaces + cgroups. A malicious user can potentially escape namespace isolation — the shared kernel attack surface is real. For a product where users run real shells (`psql`, `redis-cli`) inside your infrastructure, VM-level isolation is the right boundary. Resource limits are also enforced by the hypervisor, not cgroup weights, which matters for the engineered failure modes.
+
+**Local dev:** Docker Compose or `docker run` directly. `session_manager.py` accepts a `--local` flag (or `SESSION_BACKEND=docker` env var) that switches to the Docker SDK. The interface is identical — the backend is swappable.
 
 ---
 
-### State transitions hot-swap the Compose project
+### Session = network + components, not a stack
 
-**Decision:** When a user advances to the next tier, `session_manager.py` tears down the old Compose project and boots a new one (`state1_cache` → `state2_thundering_herd`).
+**Decision:** A session is a Docker network (`sc_{session_id}`) containing individual containers per component. State transitions are delta operations: boot a Redis container, inject `REDIS_URL` into the app container and hot-reload it. The app and Postgres containers stay running.
 
-**Why:** Each state has fundamentally different infrastructure (different services, different configs, different resource limits). In-place mutation of a running Compose project would be fragile. Full teardown + reboot is the simplest correct model.
+**Why:** The original model (tear down full Compose stack, boot new one) caused ~15s blackouts. Metrics reset, k6 traffic stopped. With delta operations: adding Redis takes ~2s (just Redis starting). The architecture diagram in React Flow gains a live Redis node because you actually booted one — not because a pre-configured stack happened to include it. Postgres stays up, traffic keeps flowing.
 
-**Trade-off accepted:** ~10–15s downtime during state transition, visible to the user as a "loading" state in the frontend.
+**State transitions as delta operations:**
+
+| Transition | Operation | Downtime |
+|---|---|---|
+| baseline → cache | Boot Redis container, inject `REDIS_URL`, hot-reload app | ~2s |
+| cache → thundering herd | Update app env (fixed TTL), restart app container | ~1s |
+| thundering herd → hotkey | Update app env, restart app container | ~1s |
+| Session destroy | Stop + delete all `sc_{session_id}_*` containers + network | instant |
+
+**Resource constraints still work:** Postgres container is booted with `--cpus 0.8 --memory 512m` and `max_connections=100`. To change limits for a state transition: stop and replace just the Postgres container with new specs. App and Redis stay up.
+
+**Naming convention:** `sc_{session_id}_{component}` for every container. Session destroy kills all containers matching the prefix.
+
+---
+
+### Guided component addition — not open-ended
+
+**Decision:** Users can only add components that the current scenario state explicitly permits. The diagram shows ghost nodes for addable components only. Components outside the scenario's learning path are never shown.
+
+**Why:** Unrestricted component addition breaks the learning arc. A user adding Kafka to a URL shortener caching scenario gets a broken session and learns nothing. The pedagogical model is: the scenario scripts the concept sequence, the UI makes each step feel like the user's choice.
+
+**How it works:** Each state in `failure_spec.json` declares three arrays:
+- `running` — components booted automatically when the state starts
+- `addable` — components the user can add (shown as ghost nodes in the diagram)
+- `required_to_advance` — must be added before the next state unlocks
+
+`session_manager.py` validates the component against `addable` before booting — rejects anything not on the list with a 400. The frontend only renders ghost nodes for what's in `addable`, so the UI never offers a component the backend would reject.
+
+**Example — `url_shortener/state0_baseline`:**
+```json
+{
+  "running": ["postgres", "app", "prometheus"],
+  "addable": ["redis"],
+  "required_to_advance": ["redis"]
+}
+```
+Kafka, Cassandra, Elasticsearch are not shown at all. Redis appears as a dashed ghost node. Clicking it boots Redis and wires the app. The Socratic loop knows `required_to_advance` contains `redis` and guides diagnosis toward connection pool exhaustion → caching as the fix.
+
+---
+
+### Env-activated app modules — no user implementation required
+
+**Decision:** The app ships with pre-built integration modules for every component. Adding a component injects the component's env var into the app container. The app detects the env var on hot-reload and activates the corresponding module automatically. No TODO for the user to implement.
+
+**Why:** The learning goal is understanding *why* adding Redis changes the metrics and *how* cache-aside works — not implementing cache-aside from scratch. Writing boilerplate from zero shifts cognitive load onto syntax and away from the concept. The user should be configuring and tuning, not implementing.
+
+**Code structure:**
+```
+app/
+  integrations/
+    cache.py          ← switches to redis_cache if REDIS_URL is set, else no_cache
+    queue.py          ← switches to kafka_queue if KAFKA_URL is set, else sync_write
+  backends/
+    redis_cache.py    ← full working cache-aside implementation, tunable TTL
+    no_cache.py       ← passthrough, direct Postgres
+    kafka_queue.py    ← async write via Kafka
+    sync_write.py     ← direct synchronous write
+```
+
+```python
+# integrations/cache.py
+import os
+if os.getenv("REDIS_URL"):
+    from .backends.redis_cache import get, set, delete
+else:
+    from .backends.no_cache import get, set, delete
+```
+
+**The Code panel role:** When a component is added, the Code panel auto-navigates to the newly active backend file (e.g. `backends/redis_cache.py`). The user reads the working implementation, understands the pattern, then tunes it — changing `CACHE_TTL = 300` to use jitter, for example. The learning arc is: observe → read → tune → verify, not observe → implement → verify.
+
+**Component registry entry per component:**
+```json
+"redis": {
+  "image": "redis:7-alpine",
+  "memory_mb": 128,
+  "nano_cpus": 200000000,
+  "app_env_key": "REDIS_URL",
+  "app_env_template": "redis://sc_{session_id}_redis:6379",
+  "opens_file": "app/backends/redis_cache.py"
+}
+```
+When Redis is added: container boots → env injected → app reloads → `redis_cache.py` activates → Code panel opens to that file automatically.
 
 ---
 
@@ -174,9 +259,11 @@ Every non-obvious architectural or product choice, with the reasoning behind it.
 
 ### 45-minute session TTL
 
-**Decision:** Sessions auto-expire after 45 minutes. Containers are torn down with `-v`.
+**Decision:** Sessions auto-expire after 45 minutes. All machines matching `sc_{session_id}_*` are stopped and deleted.
 
-**Why:** A user who walks away leaves running containers consuming memory and CPU indefinitely. 45 minutes covers a full scenario with time to spare. The `-v` flag is non-negotiable — leftover volumes cause state pollution in subsequent sessions on the same port mapping.
+**Why:** A user who walks away leaves running VMs consuming resources indefinitely. 45 minutes covers a full scenario with time to spare. On Fly, stopped machines still incur storage charges — deletion is non-negotiable. A background task in the backend enforces cleanup; do not rely on the frontend to trigger it.
+
+**Local dev note:** Under Docker, this means `docker stop` + `docker rm` for all containers matching the session prefix, then `docker network rm sc_{session_id}`. No `-v` flag needed — named volumes are not used in the delta model.
 
 ---
 
@@ -190,12 +277,14 @@ Every non-obvious architectural or product choice, with the reasoning behind it.
 
 ---
 
-### Exact Docker resource constraints for state0_baseline
+### Exact resource constraints for state0_baseline
 
-**Decision:** Postgres container: `cpus: 0.8`, `memory: 512M`, `max_connections: 100`. App: `DB_POOL_SIZE: 95`, `DB_MAX_OVERFLOW: 0`.
+**Decision:** Postgres machine: `cpus=1` (shared), `memory_mb=512`, `max_connections=100`. App machine: `DB_POOL_SIZE=95`, `DB_MAX_OVERFLOW=0`.
 
 **Why these exact values produce connection exhaustion (not CPU saturation):**  
-CPU at 0.8 cores is enough to run queries fast — so CPU is never the bottleneck. DB_POOL_SIZE of 95 means the 96th concurrent request blocks waiting for a connection slot. At 3,000 req/s with ~10ms average query time, you need ~30 concurrent connections to keep up. Saturation hits at exactly the right traffic level. Setting `DB_MAX_OVERFLOW: 0` prevents burst connections from masking the failure — the pool is hard-capped.
+CPU at 1 shared vCPU is enough to run queries fast — so CPU is never the bottleneck. DB_POOL_SIZE of 95 means the 96th concurrent request blocks waiting for a connection slot. At 3,000 req/s with ~10ms average query time, you need ~30 concurrent connections to keep up. Saturation hits at exactly the right traffic level. Setting `DB_MAX_OVERFLOW=0` prevents burst connections from masking the failure — the pool is hard-capped.
+
+**Where these values live:** In `failure_spec.json` per state, under a `machine_config` key. The session manager reads these when booting or replacing a machine. Do not hardcode resource values anywhere else.
 
 **The teaching principle:** Every failure spec has a specific "NOT as: CPU saturation" constraint. The failure mode must match the concept being taught. This is the most important invariant in all infrastructure work on this project.
 

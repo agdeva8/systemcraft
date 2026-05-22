@@ -6,7 +6,9 @@ Last updated: May 2026. Update this file when something meaningful lands or chan
 
 ## Current State
 
-The POC for `url_shortener` is partially playable end-to-end. All 4 Docker Compose states exist and the core UI components are built. Some wiring is incomplete (metrics accuracy, terminal WebSocket integration is partial, concept-first navigation not yet implemented).
+The POC for `url_shortener` is partially playable end-to-end. The core UI components are built. Some wiring is incomplete (metrics accuracy, terminal WebSocket integration is partial, concept-first navigation not yet implemented).
+
+**Architecture decision (May 2026):** Production will run on Fly Machines API (Firecracker microVMs) instead of Docker Compose stack teardown. Each session component (Postgres, Redis, etc.) is an individual machine on a private session network. State transitions are delta operations — boot or replace one machine at a time, no full-stack teardown. `session_manager.py` needs a full rewrite to implement this. Local dev uses Docker SDK with the same interface. See `design-decisions.md` for full rationale.
 
 ---
 
@@ -16,7 +18,9 @@ The POC for `url_shortener` is partially playable end-to-end. All 4 Docker Compo
 
 | Component | Status | Notes |
 |---|---|---|
-| `url_shortener` — all 4 states | ✅ Done | `state0_baseline`, `state1_cache`, `state2_thundering_herd`, `state3_hotkey` |
+| `infra/component_registry.json` | ❌ Not started | Defines every addable component: image, limits, app env key, `opens_file` |
+| `url_shortener` — failure_spec.json (4 states) | ⚠️ Needs migration | Docker Compose files exist but must be converted to `failure_spec.json` with `running`/`addable`/`required_to_advance`/`machine_config` |
+| `url_shortener` — app code (env-activated modules) | ❌ Not started | App must be rewritten with `integrations/cache.py` pattern — env-activated, no hardcoded Redis assumption |
 | `write_scaling` | ❌ Not started | |
 | `fan_out` | ❌ Not started | |
 | `rate_limiting` | ❌ Not started | |
@@ -30,7 +34,7 @@ The POC for `url_shortener` is partially playable end-to-end. All 4 Docker Compo
 | File | Status | Notes |
 |---|---|---|
 | `main.py` | ✅ Built | FastAPI app, routes wired to contract.json |
-| `session_manager.py` | ✅ Built | Docker Compose lifecycle management |
+| `session_manager.py` | ⚠️ Needs rewrite | Currently uses Docker Compose stack teardown. Must be rewritten as component-level delta operations with dual-backend (Docker SDK for local, Fly Machines API for prod). See `agent-context.md` for target interface. |
 | `metrics_collector.py` | ✅ Built | Prometheus scrape + SSE stream |
 | `catalog_data.py` | ✅ Built | Concept catalog data layer |
 | `internals/` (Postgres, Redis) | ✅ Built | `pg_stat_activity`, `redis-cli INFO` parsers |
@@ -77,20 +81,23 @@ The POC for `url_shortener` is partially playable end-to-end. All 4 Docker Compo
 - **Terminal WebSocket** — `TerminalPanel.jsx` renders but the `docker exec` WebSocket proxy in `terminal_manager.py` may not be fully wired end-to-end. Needs a live test with a running session.
 - **Concept-first navigation** — The `/concept/[slug]` route does not exist. Without it, the concept catalog on the landing page has nowhere to go.
 - **KB sidebar** — Not yet built. Concept-first flow depends on it.
-- **State transition during session** — Hot-swap (POST `/session/{id}/state`) boots the new Compose project, but the frontend transition (loading state, diagram update) needs a UX pass.
+- **session_manager.py needs a full rewrite** — currently does full Docker Compose stack teardown per state transition. Must become delta operations (add/remove/replace individual component machines). Dual-backend: Docker SDK locally, Fly Machines API in prod. This is the prerequisite for everything else.
 
 ---
 
 ## What Is Next (Ordered by Priority)
 
-1. **Fix metrics accuracy** — run `url_shortener/state0_baseline`, drive traffic with k6, compare SSE values to `pg_stat_activity` and `redis-cli INFO` directly. Fix any Prometheus scrape or parsing bugs.
-2. **Wire terminal WebSocket end-to-end** — verify `docker exec` proxy works for `psql` and `redis-cli` tabs in a live session.
-3. **Build concept-first route** — `/concept/[slug]` reads `concept_catalog.json`, calls `POST /session/create` with `boot_state`, renders simulator + KB sidebar.
-4. **Build KB sidebar** — renders markdown from `knowledge-base/md/` alongside the simulator. Opens automatically on concept-first entry.
-5. **Full scenario run-through** — 10 end-to-end sessions on `url_shortener`, verify all failure specs match the checklist in `CLAUDE.md`.
-6. **Tune Socratic prompt** — run 20+ inputs through it, verify all 4 constraints hold (one question, max 3 sentences, references specific metrics, no explanations).
-7. **Build remaining 7 scenarios** — one at a time, each with Docker Compose states + k6 scripts + failure specs. See build order in `CLAUDE.md`.
-8. **Backend internals parsers** — Cassandra, Kafka, Elasticsearch (needed for scenarios 2, 6, 7).
+1. **Rewrite `session_manager.py`** — implement `create_session`, `add_component` (with `addable` validation), `remove_component`, `replace_component`, `destroy_session`, `exec_in_component`. Dual-backend: `SESSION_BACKEND=docker` (Docker SDK) and `SESSION_BACKEND=fly` (Fly Machines API). See `agent-context.md` for full interface spec. This unblocks everything else.
+2. **Write `infra/component_registry.json`** — entry per component (Redis, Kafka, Cassandra, etc.) with image, resource limits, `app_env_key`, `app_env_template`, `opens_file`.
+3. **Migrate `url_shortener` infra** — convert 4 docker-compose.yml states to `failure_spec.json` with `running`/`addable`/`required_to_advance`/`machine_config`/`failure_thresholds`. Rewrite app code to use env-activated modules (`integrations/cache.py` pattern).
+4. **Fix metrics accuracy** — run `url_shortener/state0_baseline` via new session manager, compare SSE values to raw Postgres/Redis. Fix Prometheus scrape or parsing bugs.
+5. **Wire terminal WebSocket end-to-end** — verify `exec_in_component` works for `psql` and `redis-cli` in a live session.
+6. **Build concept-first route** — `/concept/[slug]` reads `concept_catalog.json`, calls `POST /session/create` with `boot_state`, renders simulator + KB sidebar.
+7. **Build KB sidebar** — renders markdown from `knowledge-base/md/` alongside the simulator.
+8. **Full scenario run-through** — 10 end-to-end sessions on `url_shortener`, verify all failure specs hold.
+9. **Tune Socratic prompt** — 20+ inputs, verify all 4 constraints hold.
+10. **Build remaining 7 scenarios** — one at a time. See build order in `CLAUDE.md`.
+11. **Backend internals parsers** — Cassandra, Kafka, Elasticsearch (needed for scenarios 2, 6, 7).
 
 ---
 

@@ -11,7 +11,7 @@ import TerminalPanel from '../panels/TerminalPanel'
 import CodePanel from '../panels/CodePanel'
 import AiPanel from '../panels/AiPanel'
 import FloatingWrapper from './FloatingWrapper'
-import { metricsEventSource, applyState, setTraffic as apiSetTraffic } from '../lib/api'
+import { metricsEventSource, applyState, setTraffic as apiSetTraffic, addComponent as apiAddComponent } from '../lib/api'
 import { useSessionLifecycle } from '../hooks/useSessionLifecycle'
 
 /* ── Shared context so panel components get live props ─────────── */
@@ -211,6 +211,9 @@ export default function Session({ view, onBack, onFinish }) {
   const [metrics, setMetrics]         = useState(null)
   const [currentState, setCurrentState] = useState(view?.state || 'state0_baseline')
   const [transitioning, setTransitioning] = useState(false)
+  const [addableComponents, setAddableComponents] = useState(view?.addable_components || [])
+  const [runningComponents, setRunningComponents] = useState(view?.running_components || [])
+  const [lastComponentAdded, setLastComponentAdded] = useState(null)
   const [floatingPanels, setFloatingPanels] = useState([])
   const apiRef = useRef(null)
 
@@ -219,6 +222,17 @@ export default function Session({ view, onBack, onFinish }) {
   const scenario = view?.scenario || 'url_shortener'
   const { isConnected } = useSessionLifecycle(sessionId)
   const OBJECTIVE = 'Diagnose connection pool exhaustion then add a Redis cache layer — cache hit ratio must exceed 85%.'
+
+  const onAddComponent = useCallback(async (component) => {
+    if (!sessionId) return
+    try {
+      await apiAddComponent(sessionId, component)
+      // Optimistically mark as booting — SSE component_added will finalize
+      setRunningComponents(prev => prev.includes(component) ? prev : [...prev, `${component}:booting`])
+    } catch (e) {
+      console.error('addComponent failed:', e)
+    }
+  }, [sessionId])
 
   const onTransitionState = useCallback(async (newState) => {
     if (!sessionId || transitioning) return
@@ -246,7 +260,27 @@ export default function Session({ view, onBack, onFinish }) {
     es.onmessage = (e) => {
       try {
         const data = JSON.parse(e.data)
-        if (!data.error) setMetrics(data)
+        if (data.error) return
+
+        // Component lifecycle events
+        if (data.type === 'component_added') {
+          const { component, opens_file } = data
+          setRunningComponents(prev => prev.includes(component) ? prev : [...prev, component])
+          setAddableComponents(prev => prev.filter(c => c !== component))
+          if (opens_file) setLastComponentAdded({ component, opens_file })
+          return
+        }
+        if (data.type === 'component_removed') {
+          const { component } = data
+          setRunningComponents(prev => prev.filter(c => c !== component))
+          setAddableComponents(prev => prev.includes(component) ? prev : [...prev, component])
+          return
+        }
+
+        // Regular metrics update
+        if (data.running_components != null) setRunningComponents(data.running_components)
+        if (data.addable_components != null) setAddableComponents(data.addable_components)
+        setMetrics(data)
       } catch {}
     }
     return () => es.close()
@@ -314,7 +348,12 @@ export default function Session({ view, onBack, onFinish }) {
     currentState,
     transitioning,
     metrics,
+    addableComponents,
+    runningComponents,
+    lastComponentAdded,
+    onClearLastComponentAdded: () => setLastComponentAdded(null),
     onTransitionState,
+    onAddComponent,
     onAdvance: () => setAdvanced(true),
     onFinish,
     onApply: () => setAdvanced(true),

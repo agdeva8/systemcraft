@@ -115,6 +115,22 @@ export async function fetchInternals(session_id, datastore) {
   return res.json()
 }
 
+export async function addComponent(session_id, component) {
+  const res = await fetch(`${API_BASE}/api/session/${session_id}/component`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ component }),
+  })
+  return res.json()
+}
+
+export async function removeComponent(session_id, component) {
+  const res = await fetch(`${API_BASE}/api/session/${session_id}/component/${encodeURIComponent(component)}`, {
+    method: 'DELETE',
+  })
+  return res.json()
+}
+
 export function metricsEventSource(session_id) {
   return new EventSource(`${API_BASE}/api/session/${session_id}/metrics`)
 }

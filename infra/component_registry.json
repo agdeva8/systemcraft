@@ -1,0 +1,12 @@
+{
+  "redis": {
+    "image": "redis:7-alpine",
+    "memory_mb": 128,
+    "nano_cpus": 200000000,
+    "command": "redis-server --maxmemory 100mb --maxmemory-policy allkeys-lru",
+    "app_env_key": "REDIS_URL",
+    "app_env_template": "redis://sc_{session_id}_redis:6379",
+    "opens_file": "app/backends/redis_cache.py",
+    "health_check": "redis-cli ping"
+  }
+}

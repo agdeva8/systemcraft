@@ -319,8 +319,9 @@ function FileTree({ activeFile, onSelect, applied }) {
 }
 
 export default function CodePanel({ onApply, onContextChange, onAiOpen }) {
-  const { sessionId } = useContext(SessionCtx)
+  const { sessionId, lastComponentAdded, onClearLastComponentAdded } = useContext(SessionCtx)
   const [activeFile, setActiveFile] = useState('app/cache.py')
+  const [componentBanner, setComponentBanner] = useState(null) // { component, opens_file }
   const [applied, setApplied] = useState(false)
   const [explorerOpen, setExplorerOpen] = useState(true)
   const [fileContents, setFileContents] = useState(() =>
@@ -431,6 +432,19 @@ export default function CodePanel({ onApply, onContextChange, onAiOpen }) {
       })
     }
   }, [activeFile, onContextChange])
+
+  // Auto-navigate when a component is added (e.g. Redis boots → open its file)
+  useEffect(() => {
+    if (!lastComponentAdded) return
+    const { component, opens_file } = lastComponentAdded
+    // Navigate to the file if it exists in the known FILES map
+    if (opens_file && FILES[opens_file]) {
+      openTab(opens_file)
+      setComponentBanner({ component, opens_file })
+    }
+    // Consume the event so it doesn't re-trigger
+    if (onClearLastComponentAdded) onClearLastComponentAdded()
+  }, [lastComponentAdded])
 
   function handleEditorWillMount(monaco) {
     injectMonacoCss()
@@ -620,6 +634,38 @@ export default function CodePanel({ onApply, onContextChange, onAiOpen }) {
             {file?.language}
           </Box>
         </Box>
+
+        {/* Component-added banner */}
+        {componentBanner && (
+          <Box sx={{
+            px: 2, py: 0.75, flexShrink: 0,
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+            bgcolor: `${C.ok}12`, borderBottom: `1px solid ${C.ok}33`,
+            borderLeft: `3px solid ${C.ok}`,
+          }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+              <Box sx={{ width: 6, height: 6, borderRadius: '50%', bgcolor: C.ok, flexShrink: 0 }} />
+              <Box sx={{ fontFamily: '"JetBrains Mono", monospace', fontSize: '0.625rem', color: C.ok, fontWeight: 700 }}>
+                {componentBanner.component.charAt(0).toUpperCase() + componentBanner.component.slice(1)} is now active
+              </Box>
+              <Box sx={{ fontFamily: '"JetBrains Mono", monospace', fontSize: '0.5625rem', color: C.ink3 }}>
+                — this is the code running it
+              </Box>
+            </Box>
+            <Box
+              component="button"
+              onClick={() => setComponentBanner(null)}
+              sx={{
+                fontFamily: '"JetBrains Mono", monospace', fontSize: '0.75rem',
+                color: C.ink4, background: 'none', border: 'none',
+                cursor: 'pointer', lineHeight: 1, px: 0.5,
+                '&:hover': { color: C.ink2 },
+              }}
+            >
+              ×
+            </Box>
+          </Box>
+        )}
 
         {/* Editor + AI panel row */}
         <Box sx={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>

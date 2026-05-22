@@ -16,3 +16,4 @@ knowledge-base/html/index.html
 # logs
 mcp-server.log
 *.log
+/graphify-out/
