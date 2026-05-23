@@ -38,7 +38,7 @@ logging.basicConfig(
 log = logging.getLogger("urlshortener")
 log.setLevel(logging.DEBUG)
 
-LOG_SAMPLE_RATE = int(os.getenv("LOG_SAMPLE_RATE", "20"))
+LOG_SAMPLE_RATE = int(os.getenv("LOG_SAMPLE_RATE", "1"))
 _bh = BufferHandler()
 _bh.setLevel(logging.DEBUG)
 _bh.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S"))
@@ -82,6 +82,77 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
+
+
+# ── Ingress/Egress logging middleware ──────────────────────────────────
+
+
+@app.middleware("http")
+async def log_ingress_egress(request, call_next):
+    """Capture full request/response at sample rate and log ingress + egress."""
+    t0 = time.time()
+    method = request.method
+    path = request.url.path
+    qs = request.url.query
+
+    # Skip internal endpoints
+    if path in ("/health", "/metrics", "/logs"):
+        return await call_next(request)
+
+    # Ingress: read request body (FastAPI buffers it)
+    req_body_bytes = await request.body()
+    req_headers = dict(request.headers)
+    # Filter out cookie/auth for brevity in the log line
+    req_headers_clean = {k: v for k, v in req_headers.items()
+                         if k.lower() not in ("authorization", "cookie", "set-cookie")}
+
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+        elapsed = time.time() - t0
+        if m.request_count % LOG_SAMPLE_RATE == 0:
+            log.info(
+                "=== INGRESS === %s %s%s  headers=%s  body=%s",
+                method, path, f"?{qs[:100]}" if qs else "",
+                req_headers_clean,
+                req_body_bytes.decode("utf-8", errors="replace")[:300],
+            )
+            log.info("=== EGRESS === 500  %.0fms  err=%s", elapsed * 1000, str(exc)[:200])
+        raise
+
+    elapsed = time.time() - t0
+
+    # Egress: consume response body so we can log it
+    resp_chunks = []
+    async for chunk in response.body_iterator:
+        resp_chunks.append(chunk)
+    resp_body = b"".join(resp_chunks)
+    resp_headers = dict(response.headers)
+
+    if m.request_count % LOG_SAMPLE_RATE == 0:
+        req_body_str = req_body_bytes.decode("utf-8", errors="replace")[:300]
+        resp_body_str = resp_body.decode("utf-8", errors="replace")[:500]
+        log.info(
+            "=== INGRESS === %s %s%s  headers=%s  body=%s",
+            method, path, f"?{qs[:100]}" if qs else "",
+            req_headers_clean,
+            req_body_str or "(empty)",
+        )
+        log.info(
+            "=== EGRESS === %d  %.1fms  %dB  headers=%s  body=%s",
+            response.status_code, elapsed * 1000, len(resp_body),
+            resp_headers,
+            resp_body_str or "(empty)",
+        )
+
+    # Reconstruct response (body_iterator was consumed)
+    from starlette.responses import Response
+    return Response(
+        content=resp_body,
+        status_code=response.status_code,
+        headers=dict(response.headers),
+        media_type=response.media_type,
+    )
 
 
 class ShortenBody(BaseModel):
@@ -246,9 +317,12 @@ def metrics_endpoint():
 
 
 @app.get("/logs")
-def get_logs(since: float = 0, limit: int = 100):
+def get_logs(since: float = 0, limit: int = 100, grep: str = ""):
     entries = [e for e in LOG_BUFFER if e["ts"] > since]
-    return {"logs": entries[-limit:], "total": len(LOG_BUFFER)}
+    if grep:
+        term = grep.lower()
+        entries = [e for e in entries if term in e["t"].lower() or term in e.get("level", "").lower()]
+    return {"logs": entries[-limit:], "total": len(LOG_BUFFER), "filtered": len(entries)}
 
 
 if __name__ == "__main__":

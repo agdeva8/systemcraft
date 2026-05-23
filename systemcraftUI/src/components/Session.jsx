@@ -11,7 +11,7 @@ import TerminalPanel from '../panels/TerminalPanel'
 import CodePanel from '../panels/CodePanel'
 import AiPanel from '../panels/AiPanel'
 import FloatingWrapper from './FloatingWrapper'
-import { metricsEventSource, applyState, setTraffic as apiSetTraffic, addComponent as apiAddComponent } from '../lib/api'
+import { metricsEventSource, applyState, setTraffic as apiSetTraffic, addComponent as apiAddComponent, saveSession, listSavedSessions, resumeSession, renameSavedSession } from '../lib/api'
 import { useSessionLifecycle } from '../hooks/useSessionLifecycle'
 
 /* ── Shared context so panel components get live props ─────────── */
@@ -198,9 +198,10 @@ function MetricCell({ label, value, raw, metricKey, unit, flashing }) {
 const STEPS = ['Baseline', 'Cache layer', 'Thundering herd', 'Hot key']
 
 /* ── Main Session ────────────────────────────────────────────────── */
-export default function Session({ view, onBack, onFinish }) {
+export default function Session({ view, onBack, onFinish, userTag }) {
   const [traffic, setTraffic]         = useState(2340)
   const [trafficRunning, setTrafficRunning] = useState(false)
+  const [trafficError, setTrafficError]     = useState(null)
   const trafficDebounce = useRef(null)
   const [advanced, setAdvanced]       = useState(false)
   const [currentStep, setCurrentStep] = useState(1)
@@ -215,6 +216,15 @@ export default function Session({ view, onBack, onFinish }) {
   const [runningComponents, setRunningComponents] = useState(view?.running_components || [])
   const [lastComponentAdded, setLastComponentAdded] = useState(null)
   const [floatingPanels, setFloatingPanels] = useState([])
+  const [sessionLabel, setSessionLabel] = useState(() => {
+    const saved = view?.session_id ? localStorage.getItem(`sc_slabel_${view.session_id}`) : null
+    return saved || view?.title || view?.slug || 'session'
+  })
+  const [sessionSavedId, setSessionSavedId] = useState(view?.saved_id || null)
+  const [savedSessions, setSavedSessions] = useState([])
+  const [showSessionMenu, setShowSessionMenu] = useState(false)
+  const [editingLabel, setEditingLabel] = useState(false)
+  const sessionMenuRef = useRef(null)
   const apiRef = useRef(null)
 
   const target = view?.target || view?.slug || 'cache-aside'
@@ -253,6 +263,92 @@ export default function Session({ view, onBack, onFinish }) {
     }
   }, [sessionId, transitioning, currentState])
 
+  // ── Session management handlers ──────────────────────────────────────────────
+  const handleSaveSession = useCallback(async () => {
+    if (!sessionId || !userTag) return
+    try {
+      const entry = await saveSession(sessionId, userTag, sessionLabel)
+      setSessionSavedId(entry.saved_id)
+      localStorage.setItem(`sc_slabel_${sessionId}`, sessionLabel)
+    } catch (e) {
+      console.error('saveSession failed:', e)
+    }
+  }, [sessionId, userTag, sessionLabel])
+
+  const handleRenameSession = useCallback(async () => {
+    if (editingLabel) {
+      setEditingLabel(false)
+      if (sessionId) {
+        localStorage.setItem(`sc_slabel_${sessionId}`, sessionLabel)
+      }
+      if (sessionSavedId && userTag) {
+        try {
+          await renameSavedSession(sessionSavedId, sessionLabel)
+        } catch (e) {
+          console.error('renameSession failed:', e)
+        }
+      }
+    } else {
+      setEditingLabel(true)
+    }
+  }, [editingLabel, sessionSavedId, sessionLabel, userTag, sessionId])
+
+  const handleLoadSessions = useCallback(async () => {
+    if (!userTag) return
+    try {
+      const data = await listSavedSessions(userTag)
+      setSavedSessions(data.saved || [])
+      setShowSessionMenu(prev => !prev)
+    } catch (e) {
+      console.error('loadSessions failed:', e)
+    }
+  }, [userTag])
+
+  const handleResumeSession = useCallback(async (savedEntry) => {
+    try {
+      const info = await resumeSession(savedEntry.saved_id)
+      if (info && info.session_id) {
+        // Persist session label as user alias before navigating
+        if (savedEntry.label) {
+          try {
+            localStorage.setItem(`sc_slabel_${info.session_id}`, savedEntry.label)
+          } catch {}
+        }
+        // Store the concept→session mapping for the resumed session's concept
+        if (savedEntry.concept_slug) {
+          try {
+            const map = JSON.parse(localStorage.getItem('sc_concept_sessions') || '{}')
+            map[savedEntry.concept_slug] = info.session_id
+            localStorage.setItem('sc_concept_sessions', JSON.stringify(map))
+          } catch {}
+        }
+        // Navigate to the concept page for this session
+        const targetPath = savedEntry.concept_slug
+          ? `/concept/${savedEntry.concept_slug}`
+          : `/scenario/${savedEntry.scenario}`
+        window.location.href = targetPath
+      }
+    } catch (e) {
+      console.error('resumeSession failed:', e)
+    }
+  }, [])
+
+  const handleNewSession = useCallback(() => {
+    window.location.href = window.location.pathname
+  }, [])
+
+  // Close session menu on outside click
+  useEffect(() => {
+    if (!showSessionMenu) return
+    const handler = (e) => {
+      if (sessionMenuRef.current && !sessionMenuRef.current.contains(e.target)) {
+        setShowSessionMenu(false)
+      }
+    }
+    document.addEventListener('mousedown', handler)
+    return () => document.removeEventListener('mousedown', handler)
+  }, [showSessionMenu])
+
   // SSE metrics stream
   useEffect(() => {
     if (!sessionId) return
@@ -265,7 +361,7 @@ export default function Session({ view, onBack, onFinish }) {
         // Component lifecycle events
         if (data.type === 'component_added') {
           const { component, opens_file } = data
-          setRunningComponents(prev => prev.includes(component) ? prev : [...prev, component])
+          setRunningComponents(prev => [...prev.filter(c => c !== `${component}:booting` && c !== component), component])
           setAddableComponents(prev => prev.filter(c => c !== component))
           if (opens_file) setLastComponentAdded({ component, opens_file })
           return
@@ -410,11 +506,122 @@ export default function Session({ view, onBack, onFinish }) {
               </Box>
             )
           })}
-          <Box sx={{ ml: 'auto', display: 'flex', alignItems: 'center', gap: 1.5, pl: 2 }}>
+          <Box sx={{ ml: 'auto', display: 'flex', alignItems: 'center', gap: 1, pl: 2 }}>
+            {/* Session label + status */}
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
               <Box sx={{ width: 6, height: 6, borderRadius: '50%', bgcolor: isConnected ? C.ok : C.crit, flexShrink: 0 }} />
-              <Box sx={{ fontFamily: '"JetBrains Mono"', fontSize: '0.625rem', color: C.ink3 }}>sc_{sessionId?.slice(0,8) ?? '…'}</Box>
+              {editingLabel ? (
+                <Box
+                  component="input"
+                  value={sessionLabel}
+                  onChange={e => setSessionLabel(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Enter') handleRenameSession() }}
+                  onBlur={() => { setEditingLabel(false) }}
+                  autoFocus
+                  sx={{
+                    fontFamily: '"JetBrains Mono"', fontSize: '0.625rem', color: C.ink1,
+                    bgcolor: C.bg2, border: `1px solid ${C.accentLine}`, borderRadius: 0.5,
+                    px: 0.5, py: 0.125, width: 120, outline: 'none',
+                  }}
+                />
+              ) : (
+                <Box
+                  component="button"
+                  onClick={handleRenameSession}
+                  title="Click to rename"
+                  sx={{
+                    fontFamily: '"JetBrains Mono"', fontSize: '0.625rem', color: C.ink2,
+                    background: 'none', border: 'none', cursor: 'pointer',
+                    px: 0.5, borderRadius: 0.5, maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                    '&:hover': { color: C.ink1, bgcolor: C.bg2 },
+                  }}
+                >{sessionLabel}</Box>
+              )}
+              <Box sx={{ fontFamily: '"JetBrains Mono"', fontSize: '0.5rem', color: C.ink3 }}>· sc_{sessionId?.slice(0,8) ?? '…'}</Box>
             </Box>
+
+            {/* Save button */}
+            <Box
+              component="button"
+              onClick={handleSaveSession}
+              title="Save session"
+              sx={{
+                fontFamily: '"JetBrains Mono"', fontSize: '0.5625rem', fontWeight: 700,
+                color: sessionSavedId ? C.ok : C.ink3,
+                bgcolor: 'transparent',
+                border: `1px solid ${sessionSavedId ? C.ok + '44' : C.line3}`,
+                borderRadius: 0.75, px: 1, py: 0.125, cursor: 'pointer',
+                '&:hover': { bgcolor: C.bg2, color: C.ink1 },
+              }}
+            >{sessionSavedId ? 'saved' : 'save'}</Box>
+
+            {/* Load sessions dropdown */}
+            <Box ref={sessionMenuRef} sx={{ position: 'relative' }}>
+              <Box
+                component="button"
+                onClick={handleLoadSessions}
+                title="Load saved session"
+                sx={{
+                  fontFamily: '"JetBrains Mono"', fontSize: '0.5625rem', fontWeight: 700,
+                  color: showSessionMenu ? C.accent : C.ink3, bgcolor: showSessionMenu ? C.accentSoft : 'transparent',
+                  border: `1px solid ${showSessionMenu ? C.accentLine : C.line3}`, borderRadius: 0.75, px: 1, py: 0.125, cursor: 'pointer',
+                  display: 'inline-flex', alignItems: 'center', gap: 0.5,
+                  '&:hover': { bgcolor: C.bg2, color: C.ink1 },
+                }}
+              >load <Box component="span" sx={{ fontSize: '0.4rem', opacity: 0.6 }}>▼</Box></Box>
+              {showSessionMenu && (
+                <Box sx={{
+                  position: 'absolute', top: '100%', right: 0, mt: 0.5,
+                  bgcolor: C.bg1, border: `1px solid ${C.line2}`, borderRadius: 1,
+                  minWidth: 200, maxHeight: 240, overflowY: 'auto', zIndex: 1000,
+                  boxShadow: '0 4px 12px rgba(0,0,0,0.4)',
+                }}>
+                  <Box sx={{ px: 1.5, py: 0.75, fontFamily: '"JetBrains Mono"', fontSize: '0.5rem', fontWeight: 700, color: C.ink3, letterSpacing: '0.1em', textTransform: 'uppercase', borderBottom: `1px solid ${C.line1}` }}>
+                    saved sessions
+                  </Box>
+                  {savedSessions.length === 0 ? (
+                    <Box sx={{ px: 1.5, py: 1, fontFamily: '"JetBrains Mono"', fontSize: '0.5625rem', color: C.ink3 }}>no saved sessions</Box>
+                  ) : (
+                    savedSessions.map(s => (
+                      <Box
+                        key={s.saved_id}
+                        component="button"
+                        onClick={() => {
+                          setShowSessionMenu(false)
+                          handleResumeSession(s)
+                        }}
+                        sx={{
+                          display: 'block', width: '100%', textAlign: 'left',
+                          fontFamily: '"JetBrains Mono"', fontSize: '0.5625rem', color: C.ink2,
+                          bgcolor: 'transparent', border: 'none', cursor: 'pointer',
+                          px: 1.5, py: 0.75,
+                          '&:hover': { bgcolor: C.bg2, color: C.ink1 },
+                          borderBottom: `1px solid ${C.line0}`,
+                        }}
+                      >
+                        <Box sx={{ fontWeight: 700, color: C.ink1 }}>{s.label}</Box>
+                        <Box sx={{ fontSize: '0.5rem', color: C.ink3, mt: 0.25 }}>
+                          {s.scenario} / {s.state} · sc_{s.session_id?.slice(0,8)}
+                        </Box>
+                      </Box>
+                    ))
+                  )}
+                  <Box
+                    component="button"
+                    onClick={() => { setShowSessionMenu(false); handleNewSession() }}
+                    sx={{
+                      display: 'block', width: '100%', textAlign: 'center',
+                      fontFamily: '"JetBrains Mono"', fontSize: '0.5625rem', fontWeight: 700,
+                      color: C.accent, bgcolor: C.accentSoft,
+                      border: 'none', borderTop: `1px solid ${C.accentLine}`,
+                      cursor: 'pointer', px: 1.5, py: 0.75,
+                      '&:hover': { bgcolor: C.accent, color: C.bg0 },
+                    }}
+                  >+ new session</Box>
+                </Box>
+              )}
+            </Box>
+
             <Box sx={{ fontFamily: '"JetBrains Mono"', fontSize: '0.625rem', color: C.ink2, border: `1px solid ${C.line3}`, borderRadius: 0.75, px: 1, py: 0.25 }}>$0.18</Box>
             <Box
               component="button"
@@ -459,11 +666,21 @@ export default function Session({ view, onBack, onFinish }) {
                 </Box>
                 <Box
                   component="button"
-                  onClick={() => {
+                  onClick={async () => {
                     if (!sessionId) return
                     const next = !trafficRunning
+                    setTrafficError(null)
                     setTrafficRunning(next)
-                    apiSetTraffic(sessionId, next ? traffic : 0)
+                    try {
+                      const res = await apiSetTraffic(sessionId, next ? traffic : 0)
+                      if (!res.ok) {
+                        setTrafficError(res.error || 'traffic start failed')
+                        setTrafficRunning(false)
+                      }
+                    } catch (e) {
+                      setTrafficError(e.message)
+                      setTrafficRunning(false)
+                    }
                   }}
                   sx={{
                     fontFamily: '"JetBrains Mono"', fontSize: '0.5625rem', fontWeight: 700,
@@ -483,12 +700,16 @@ export default function Session({ view, onBack, onFinish }) {
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
               <Box sx={{ fontFamily: '"JetBrains Mono"', fontSize: '0.5rem', fontWeight: 700, color: C.ink3, flexShrink: 0 }}>100</Box>
               <Box component="input" type="range" min={100} max={10000} value={traffic}
-                onChange={e => {
+                onChange={async e => {
                   const v = +e.target.value
                   setTraffic(v)
                   if (!trafficRunning || !sessionId) return
                   clearTimeout(trafficDebounce.current)
-                  trafficDebounce.current = setTimeout(() => apiSetTraffic(sessionId, v), 300)
+                  trafficDebounce.current = setTimeout(async () => {
+                    const res = await apiSetTraffic(sessionId, v)
+                    if (!res.ok) setTrafficError(res.error || 'traffic update failed')
+                    else setTrafficError(null)
+                  }, 300)
                 }}
                 sx={{ flex: 1, accentColor: trafficRunning ? (traffic > 7000 ? C.crit : traffic > 4000 ? C.warn : C.accent) : C.ink3, height: 4, cursor: 'pointer', opacity: trafficRunning ? 1 : 0.5 }} />
               <Box sx={{ fontFamily: '"JetBrains Mono"', fontSize: '0.5rem', fontWeight: 700, color: C.ink3, flexShrink: 0 }}>10k</Box>
@@ -510,6 +731,18 @@ export default function Session({ view, onBack, onFinish }) {
             unit={metrics?.redis_hit_ratio == null ? 'no cache yet' : ''} />
           <MetricCell label="DB cpu"
             value={metrics ? `${metrics.db_cpu ?? 0}%` : '…'} />
+          {/* ── traffic error ─────────────────────────────────── */}
+          {trafficError && (
+            <Box sx={{
+              px: 1.5, py: 0.75, minWidth: 160,
+              borderRight: `1px solid ${C.line1}`,
+              display: 'flex', alignItems: 'center', gap: 0.5,
+              fontFamily: '"JetBrains Mono"', fontSize: '0.5625rem', color: C.crit,
+            }}>
+              <Box component="span" sx={{ fontWeight: 700 }}>⚠</Box>
+              {trafficError}
+            </Box>
+          )}
         </Box>
 
         {/* ── Dockview workspace + docked AI sidebar ──────────── */}

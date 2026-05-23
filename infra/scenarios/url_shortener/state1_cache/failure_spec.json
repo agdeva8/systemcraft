@@ -2,7 +2,7 @@
   "state": "state1_cache",
   "description": "Redis cache-aside added. DB pool shrunk to 5. Cache hit ratio >88% keeps DB load low. Fixed CACHE_TTL=300 will cause all keys to expire simultaneously at t=4min, seeding the thundering herd.",
   "components": {
-    "running": ["postgres", "app", "prometheus", "redis"],
+    "running": ["postgres", "app", "redis"],
     "addable": [],
     "required_to_advance": []
   },
@@ -46,18 +46,12 @@
         "REDIS_URL": "redis://sc_{session_id}_redis:6379"
       }
     },
-    "prometheus": {
-      "image": "prom/prometheus:v2.45.0",
-      "memory_mb": 64,
-      "nano_cpus": 100000000,
-      "config_src": "infra/prometheus/scrape_config.yml"
-    }
-  },
-  "failure_thresholds": {
+    "failure_thresholds": {
     "redis_hit_ratio_gt": 88,
     "db_cpu_pct_lt": 20,
     "latency_p99_ms_lt": 15,
     "error_rate_pct_eq": 0
   },
   "note": "Cache working correctly. Fixed TTL=300 seeds thundering herd — all keys expire at once at t=4min."
+  }
 }

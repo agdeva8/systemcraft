@@ -1,0 +1,17 @@
+{
+  "save_6dee0dd5": {
+    "saved_id": "save_6dee0dd5",
+    "label": "cache-aside",
+    "session_id": "6dee0dd5-29be-4c77-a712-99faa37f46f2",
+    "scenario": "url_shortener",
+    "state": "state0_baseline",
+    "concept_slug": "cache-aside",
+    "running_components": [
+      "postgres",
+      "app"
+    ],
+    "display_vus": 0,
+    "user_tag": "u_9433898b-437",
+    "saved_at": 1779497975
+  }
+}

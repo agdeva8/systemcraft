@@ -318,6 +318,7 @@ function InspectorSection({ title, children }) {
 
 function ClientInspector({ metrics }) {
   const m = metrics || {}
+  const traffic = m.traffic || {}
   return (
     <>
       <InspectorSection title="Traffic">
@@ -333,6 +334,33 @@ function ClientInspector({ metrics }) {
           <div style={{ paddingLeft: 12, color: C.ink4 }}>← 302 redirect</div>
           <div>← follow Location header</div>
         </div>
+      </InspectorSection>
+      <InspectorSection title="k6 Load Generator">
+        <div style={ROW}>
+          <span style={LBL}>status</span>
+          <span style={VAL(traffic.running ? C.ok : C.ink3)}>
+            ● {traffic.running ? 'running' : 'stopped'}
+          </span>
+        </div>
+        <div style={ROW}><span style={LBL}>virtual users</span><span style={VAL()}>{traffic.display_vus ?? 0}</span></div>
+        <div style={ROW}><span style={LBL}>estimated RPS</span><span style={VAL()}>{traffic.estimated_rps ?? 0}</span></div>
+        {(traffic.output?.length ?? 0) > 0 && (
+          <div style={{ marginTop: 4 }}>
+            <div style={{ fontSize: '0.5rem', color: C.ink4, ...MONO, letterSpacing: '0.1em', textTransform: 'uppercase', marginBottom: 3 }}>output</div>
+            <div style={{ maxHeight: 120, overflowY: 'auto', background: C.bg0, borderRadius: 4, padding: '4px 6px', border: `1px solid ${C.line1}` }}>
+              {traffic.output.map((line, i) => (
+                <div key={i} style={{ fontSize: '0.5rem', color: C.ink3, ...MONO, lineHeight: 1.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {line}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+        {traffic.log_path && (
+          <div style={{ fontSize: '0.5rem', color: C.ink4, ...MONO, marginTop: 4 }}>
+            log: {traffic.log_path}
+          </div>
+        )}
       </InspectorSection>
     </>
   )
@@ -550,12 +578,13 @@ function buildNodes(traffic, metrics, activeOptional = [], addableComps = [], ru
   ]
 
   if (hasRedisMetrics || redisExpected) {
-    const isPending = redisExpected && !hasRedisMetrics
+    const isBooting = redisBooting
+    const isPending = !redisBooting && redisExpected && !hasRedisMetrics && !redisRunning
     nodes.push({ id: 'redis', type: 'service', position: { x: 290, y: 240 },
       data: {
         name: 'Redis', port: ':6379',
-        state: isPending ? 'starting…' : (hitRatio != null ? `${hitRatio}% hit` : '…'),
-        status: isPending ? 'pending' : (hitRatio != null && hitRatio >= 80 ? 'ok' : hitRatio != null ? 'warn' : 'ok'),
+        state: isBooting ? 'booting…' : isPending ? 'starting…' : (hitRatio != null ? `${hitRatio}% hit` : 'running'),
+        status: isBooting ? 'pending' : isPending ? 'pending' : (hitRatio != null && hitRatio >= 80 ? 'ok' : hitRatio != null ? 'warn' : 'ok'),
         meta: ['cache', hasRedisMetrics && m.redis_memory_mb != null ? `${m.redis_memory_mb}MB` : '64MB'],
       } })
   } else if (redisAddable) {
@@ -645,7 +674,7 @@ export default function DiagramPanel({ traffic = 2340 }) {
       const fresh = buildNodes(traffic, metrics, removable, effectiveAddable, effectiveRunning, onAddComponent)
       return fresh.map(fn => {
         const existing = prev.find(p => p.id === fn.id)
-        if (existing) return { ...existing, data: { ...existing.data, ...fn.data } }
+        if (existing) return { ...existing, type: fn.type, data: { ...existing.data, ...fn.data } }
         return fn
       })
     })

@@ -1,4 +1,4 @@
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8001'
+const API_BASE = import.meta.env.VITE_API_URL || ''
 
 export async function fetchCatalog() {
   const res = await fetch(`${API_BASE}/api/catalog`)
@@ -6,11 +6,11 @@ export async function fetchCatalog() {
   return res.json()
 }
 
-export async function createSession({ scenario, boot_state = null, concept_target = null }) {
+export async function createSession({ scenario, boot_state = null, concept_target = null, user_tag = null }) {
   const res = await fetch(`${API_BASE}/api/session/create`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ scenario, boot_state, concept_target }),
+    body: JSON.stringify({ scenario, boot_state, concept_target, user_tag }),
   })
   if (!res.ok) throw new Error(`session create failed: ${res.status}`)
   return res.json()
@@ -135,8 +135,60 @@ export function metricsEventSource(session_id) {
   return new EventSource(`${API_BASE}/api/session/${session_id}/metrics`)
 }
 
-export function logsEventSource(session_id) {
-  return new EventSource(`${API_BASE}/api/session/${session_id}/logs`)
+export function logsEventSource(session_id, grep = '') {
+  const params = grep ? `?grep=${encodeURIComponent(grep)}` : ''
+  return new EventSource(`${API_BASE}/api/session/${session_id}/logs${params}`)
+}
+
+export async function findSessionByConcept(userTag, concept) {
+  const params = new URLSearchParams({ user_tag: userTag, concept })
+  const res = await fetch(`${API_BASE}/api/session/find?${params}`)
+  if (!res.ok) return null
+  return res.json()
+}
+
+export async function saveSession(sessionId, userTag, label = '') {
+  const res = await fetch(`${API_BASE}/api/session/${sessionId}/save`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-User-Tag': userTag },
+    body: JSON.stringify({ label }),
+  })
+  if (!res.ok) throw new Error(`save failed: ${res.status}`)
+  return res.json()
+}
+
+export async function listSavedSessions(userTag) {
+  const res = await fetch(`${API_BASE}/api/sessions/saved`, {
+    headers: { 'X-User-Tag': userTag },
+  })
+  if (!res.ok) throw new Error(`list failed: ${res.status}`)
+  return res.json()
+}
+
+export async function resumeSession(savedId) {
+  const res = await fetch(`${API_BASE}/api/sessions/saved/${savedId}/resume`, {
+    method: 'POST',
+  })
+  if (!res.ok) throw new Error(`resume failed: ${res.status}`)
+  return res.json()
+}
+
+export async function deleteSavedSession(savedId) {
+  const res = await fetch(`${API_BASE}/api/sessions/saved/${savedId}`, {
+    method: 'DELETE',
+  })
+  if (!res.ok) throw new Error(`delete failed: ${res.status}`)
+  return res.json()
+}
+
+export async function renameSavedSession(savedId, label) {
+  const res = await fetch(`${API_BASE}/api/sessions/saved/${savedId}/rename`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ label }),
+  })
+  if (!res.ok) throw new Error(`rename failed: ${res.status}`)
+  return res.json()
 }
 
 export async function fetchScaleConfig() {

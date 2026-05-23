@@ -1,10 +1,35 @@
 import asyncio
 import json
+import logging
 import os
 import time
+import traceback
 import uuid
 from pathlib import Path
 from typing import Optional
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+
+class SuppressSSEAccessFilter(logging.Filter):
+    """Suppress uvicorn access log lines for SSE endpoints (metrics & logs streams)."""
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        if '/api/session/' in msg and ('/metrics' in msg or '/logs' in msg):
+            return False
+        return True
+
+
+uvicorn_access = logging.getLogger("uvicorn.access")
+uvicorn_access.addFilter(SuppressSSEAccessFilter())
+
+# Silence httpx logs from the background log poll task
+class SuppressAppLogsFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return "/logs" not in record.getMessage()
+
+logging.getLogger("httpx").addFilter(SuppressAppLogsFilter())
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -12,7 +37,7 @@ load_dotenv()
 import anthropic
 import docker
 import httpx
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -41,6 +66,8 @@ app.add_middleware(
 )
 
 session_manager = SessionManager()
+if session_manager.client is None:
+    logger.error("Docker daemon not reachable – proceeding without Docker. API endpoints that require Docker will fail.")
 
 SOCRATIC_PROMPT_PATH = Path(__file__).parent.parent / "llm" / "socratic_system_prompt.txt"
 _socratic_prompt: Optional[str] = None
@@ -93,6 +120,7 @@ class CreateSessionBody(BaseModel):
     scenario: str
     boot_state: Optional[str] = None
     concept_target: Optional[str] = None
+    user_tag: Optional[str] = None
 
 
 class ApplyStateBody(BaseModel):
@@ -106,14 +134,30 @@ async def create_session(body: CreateSessionBody):
     try:
         boot_time_ms = await session_manager.create_session(body.scenario, boot_state, session_id)
     except Exception as e:
+        logger.error("Session create failed:\n%s", traceback.format_exc())
         raise HTTPException(status_code=500, detail=str(e))
     info = session_manager.get_session_info(session_id) or {}
+
+    # Auto-save if user_tag provided, so session survives refresh
+    saved_id = None
+    if body.user_tag:
+        try:
+            entry = session_manager.save_session(
+                session_id, body.user_tag,
+                label=f"{body.concept_target or body.scenario}",
+                concept_slug=body.concept_target or "",
+            )
+            saved_id = entry["saved_id"]
+        except Exception as e:
+            logger.warning("Auto-save failed for %s: %s", session_id, e)
+
     return {
         "session_id": session_id,
         "state": boot_state,
         "scenario": body.scenario,
         "concept_target": body.concept_target,
         "boot_time_ms": boot_time_ms,
+        "saved_id": saved_id,
         "running_components": info.get("running_components", []),
         "addable_components": info.get("addable_components", []),
         "required_to_advance": info.get("required_to_advance", []),
@@ -121,11 +165,22 @@ async def create_session(body: CreateSessionBody):
 
 
 @app.get("/api/session/{session_id}")
-def get_session(session_id: str):
+async def get_session(session_id: str):
     info = session_manager.get_session_info(session_id)
-    if not info:
-        raise HTTPException(status_code=404, detail="session not found")
-    return info
+    if info:
+        return info
+    # Session not in memory — try to recover from saved state
+    saved = session_manager.find_saved_by_session_id(session_id)
+    if saved:
+        logger.info("Recovering session %s from saved state", session_id[:8])
+        try:
+            await session_manager.recover_session(saved)
+            info = session_manager.get_session_info(session_id)
+            if info:
+                return info
+        except Exception as e:
+            logger.warning("Failed to recover session %s: %s", session_id[:8], e)
+    raise HTTPException(status_code=404, detail="session not found")
 
 
 @app.post("/api/session/{session_id}/state")
@@ -143,6 +198,92 @@ async def apply_state(session_id: str, body: ApplyStateBody):
 async def destroy_session(session_id: str):
     await session_manager.destroy_session(session_id)
     return {"ok": True}
+
+
+# ── Session Save / Resume ──────────────────────────────────────────────────────
+
+
+class SaveSessionBody(BaseModel):
+    label: str = ""
+
+
+@app.post("/api/session/{session_id}/save")
+def save_session(session_id: str, body: SaveSessionBody, x_user_tag: str = Header("")):
+    """Snapshots a running session."""
+    if not x_user_tag:
+        raise HTTPException(status_code=400, detail="X-User-Tag header required")
+    try:
+        entry = session_manager.save_session(session_id, x_user_tag, body.label)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    return entry
+
+
+@app.get("/api/session/find")
+async def find_session_by_concept(user_tag: str = "", concept: str = ""):
+    """Find an existing session for a user by concept slug."""
+    if not user_tag:
+        raise HTTPException(status_code=400, detail="user_tag query param required")
+    if not concept:
+        raise HTTPException(status_code=400, detail="concept query param required")
+    match = session_manager.find_saved_by_concept(user_tag, concept)
+    if not match:
+        raise HTTPException(status_code=404, detail="no saved session for this concept")
+    # Check if session is still alive, try recovery if needed
+    session_id = match["session_id"]
+    info = session_manager.get_session_info(session_id)
+    if not info:
+        try:
+            await session_manager.recover_session(match)
+            info = session_manager.get_session_info(session_id)
+        except Exception:
+            pass
+    return {"saved": match, "alive": info is not None}
+
+
+@app.get("/api/sessions/saved")
+def list_saved_sessions(x_user_tag: str = Header("")):
+    """List all saved sessions for the user identified by X-User-Tag."""
+    if not x_user_tag:
+        raise HTTPException(status_code=400, detail="X-User-Tag header required")
+    return {"saved": session_manager.list_saved_sessions(x_user_tag), "max": session_manager.MAX_SAVED_PER_USER}
+
+
+@app.delete("/api/sessions/saved/{saved_id}")
+def delete_saved_session(saved_id: str):
+    """Delete a saved session (does not destroy running containers)."""
+    try:
+        session_manager.delete_saved_session(saved_id)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    return {"ok": True}
+
+
+class RenameSessionBody(BaseModel):
+    label: str
+
+
+@app.patch("/api/sessions/saved/{saved_id}/rename")
+def rename_saved_session(saved_id: str, body: RenameSessionBody):
+    """Rename a saved session's label."""
+    try:
+        entry = session_manager.rename_saved_session(saved_id, body.label)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    return entry
+
+
+@app.post("/api/sessions/saved/{saved_id}/resume")
+async def resume_saved_session(saved_id: str):
+    """Resume a previously saved session. Re-boots containers if needed."""
+    try:
+        info = await session_manager.resume_session(saved_id)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        logger.error("Session resume failed:\n%s", traceback.format_exc())
+        raise HTTPException(status_code=500, detail=str(e))
+    return info
 
 
 # ── Component Management ───────────────────────────────────────────────────────
@@ -210,6 +351,15 @@ async def metrics_stream(session_id: str):
     async def event_generator():
         info = session_manager.get_session_info(session_id)
         if not info:
+            # Try to recover from saved state before giving up
+            saved = session_manager.find_saved_by_session_id(session_id)
+            if saved:
+                try:
+                    await session_manager.resume_session(saved["saved_id"])
+                    info = session_manager.get_session_info(session_id)
+                except Exception as e:
+                    logger.warning("Metrics recovery failed for %s: %s", session_id[:8], e)
+        if not info:
             yield f"data: {json.dumps({'error': 'session not found'})}\n\n"
             return
 
@@ -232,6 +382,15 @@ async def metrics_stream(session_id: str):
                 # Always include current component state so frontend stays in sync
                 data["running_components"] = info.get("running_components", [])
                 data["addable_components"] = info.get("addable_components", [])
+                # Include k6 traffic status
+                data["traffic"] = {
+                    "running": info.get("k6_running", False),
+                    "display_vus": info.get("display_vus", 0),
+                    "actual_vus": info.get("actual_vus", 0),
+                    "estimated_rps": info.get("actual_vus", 0) * RPS_PER_VU,
+                    "output": list(info.get("k6_output", [])),
+                    "log_path": info.get("k6_log_path", ""),
+                }
                 yield f"data: {json.dumps(data)}\n\n"
             except Exception as exc:
                 import logging
@@ -245,12 +404,24 @@ async def metrics_stream(session_id: str):
 
 @app.websocket("/api/session/{session_id}/heartbeat")
 async def heartbeat_ws(websocket: WebSocket, session_id: str):
+    await websocket.accept()
+
     info = session_manager.get_session_info(session_id)
     if not info:
+        # Try to recover from saved state before giving up
+        saved = session_manager.find_saved_by_session_id(session_id)
+        if saved:
+            try:
+                await session_manager.resume_session(saved["saved_id"])
+                info = session_manager.get_session_info(session_id)
+            except Exception as e:
+                logger.warning("Heartbeat recovery failed for %s: %s", session_id[:8], e)
+
+    if not info:
+        await websocket.send_text(json.dumps({"error": "session not found"}))
         await websocket.close(code=4004)
         return
 
-    await websocket.accept()
     session_manager.register_ws(session_id)
 
     try:
@@ -281,8 +452,8 @@ class DiagnoseBody(BaseModel):
 @app.post("/api/session/{session_id}/diagnose")
 async def diagnose(session_id: str, body: DiagnoseBody):
     api_key = os.getenv("ANTHROPIC_API_KEY")
-    if not api_key:
-        raise HTTPException(status_code=503, detail="ANTHROPIC_API_KEY not configured. Set the environment variable to enable the Socratic tutor.")
+    # if not api_key:
+    #     raise HTTPException(status_code=503, detail="ANTHROPIC_API_KEY not configured. Set the environment variable to enable the Socratic tutor.")
 
     client = anthropic.Anthropic(api_key=api_key)
     system = get_socratic_prompt()
@@ -295,12 +466,9 @@ async def diagnose(session_id: str, body: DiagnoseBody):
 
     messages = body.context.history + [{"role": "user", "content": f"Context:\n{context_block}\n\nUser: {body.message}"}]
 
-    response = client.messages.create(
-        model="claude-opus-4-5-20250514",
-        max_tokens=256,
-        system=system,
-        messages=messages,
-    )
+    # Return a mock response when no API key is set
+    if not api_key:
+        return {"reply": "The Socratic tutor is not available - no API key configured.", "intent_detected": None, "next_state": None, "show_hint": False}
     reply = response.content[0].text
     return {"reply": reply, "intent_detected": None, "next_state": None, "show_hint": False}
 
@@ -634,35 +802,39 @@ async def internals_redis(session_id: str):
     return await mc.redis_internals(project)
 
 
-# ── App Logs (SSE stream) ─────────────────────────────────────────────────────
+# ── Logs SSE stream (push-based, reads from session manager's log queue) ─────
 
 @app.get("/api/session/{session_id}/logs")
-async def logs_stream(session_id: str):
+async def logs_stream(session_id: str, grep: str = ""):
     async def event_generator():
         info = session_manager.get_session_info(session_id)
         if not info:
             yield f"data: {json.dumps({'error': 'session not found'})}\n\n"
             return
 
-        since = 0.0
+        # Drain replay buffer first
+        recent = session_manager.get_recent_logs(session_id)
+        if recent:
+            yield f"data: {json.dumps({'logs': recent})}\n\n"
+
+        queue = session_manager.get_log_queue(session_id)
+        if queue is None:
+            yield f"data: {json.dumps({'error': 'no log queue for session'})}\n\n"
+            return
+
         while True:
-            info = session_manager.get_session_info(session_id)
-            if not info:
-                yield f"data: {json.dumps({'error': 'session destroyed'})}\n\n"
-                return
-            port = await session_manager.get_container_port(session_id, "app", 8080)
-            if port:
-                try:
-                    async with httpx.AsyncClient(timeout=5.0) as client:
-                        resp = await client.get(f"http://localhost:{port}/logs", params={"since": since, "limit": 200})
-                        data = resp.json()
-                        logs = data.get("logs", [])
-                        if logs:
-                            since = logs[-1]["ts"]
-                            yield f"data: {json.dumps({'logs': logs})}\n\n"
-                except Exception:
-                    pass
-            await asyncio.sleep(1)
+            try:
+                entry = await asyncio.wait_for(queue.get(), timeout=30)
+                # Apply grep filter client-side if specified
+                if grep:
+                    term = grep.lower()
+                    if term not in entry.get("t", "").lower() and term not in entry.get("level", "").lower():
+                        continue
+                yield f"data: {json.dumps({'logs': [entry]})}\n\n"
+            except asyncio.TimeoutError:
+                # Send keepalive
+                yield f"data: {json.dumps({'keepalive': True})}\n\n"
+                continue
 
     return StreamingResponse(event_generator(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
@@ -681,4 +853,4 @@ def get_scale_config():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host="0.0.0.0", port=8000, access_log=False)

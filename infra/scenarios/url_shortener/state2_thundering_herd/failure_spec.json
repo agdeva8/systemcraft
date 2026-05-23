@@ -2,7 +2,7 @@
   "state": "state2_thundering_herd",
   "description": "Same components as state1_cache but CACHE_TTL=300 forces all keys to expire at the same moment. At t=4min, 500+ simultaneous Postgres hits spike DB CPU and p99 latency. System recovers as cache rebuilds.",
   "components": {
-    "running": ["postgres", "app", "prometheus", "redis"],
+    "running": ["postgres", "app", "redis"],
     "addable": [],
     "required_to_advance": []
   },
@@ -47,14 +47,7 @@
         "CACHE_TTL": "300"
       }
     },
-    "prometheus": {
-      "image": "prom/prometheus:v2.45.0",
-      "memory_mb": 64,
-      "nano_cpus": 100000000,
-      "config_src": "infra/prometheus/scrape_config.yml"
-    }
-  },
-  "failure_thresholds": {
+    "failure_thresholds": {
     "at_ttl_expiry": {
       "db_cpu_pct_gt": 70,
       "latency_p99_ms_gt": 400,
@@ -68,4 +61,5 @@
     }
   },
   "note": "Spike is transient. System recovers as cache rebuilds. Fix: stagger TTL with random.randint(240, 360)."
+  }
 }

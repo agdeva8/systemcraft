@@ -1,4 +1,10 @@
 {
+  "postgres": {
+    "image": "postgres:15-alpine",
+    "health_check": "pg_isready -U postgres -h 127.0.0.1",
+    "health_check_timeout": 30,
+    "health_check_interval": 1.5
+  },
   "redis": {
     "image": "redis:7-alpine",
     "memory_mb": 128,
