@@ -1,0 +1,1 @@
+FROM sc/url_shortener-base:latest

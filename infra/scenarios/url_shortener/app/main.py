@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import random
@@ -265,24 +266,34 @@ def shorten(body: ShortenBody):
             db.pool.putconn(conn)
 
 
+def _query_pg_stat() -> tuple[int, int]:
+    """Return (active, waiting) counts from pg_stat_activity. Raises on pool exhaustion."""
+    conn = db.pool.getconn()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT count(*) FROM pg_stat_activity WHERE state='active' AND pid != pg_backend_pid()"
+        )
+        active = cur.fetchone()[0]
+        cur.execute("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock'")
+        waiting = cur.fetchone()[0]
+        cur.close()
+        return active, waiting
+    finally:
+        db.pool.putconn(conn)
+
+
 @app.get("/metrics", response_class=PlainTextResponse)
-def metrics_endpoint():
+async def metrics_endpoint():
     pool_stats = db.get_pool_stats()
     pool_used = pool_stats["used"]
 
     db_active = 0
     db_waiting = 0
     try:
-        conn = db.pool.getconn()
-        cur = conn.cursor()
-        cur.execute(
-            "SELECT count(*) FROM pg_stat_activity WHERE state='active' AND pid != pg_backend_pid()"
+        db_active, db_waiting = await asyncio.wait_for(
+            asyncio.to_thread(_query_pg_stat), timeout=1.0
         )
-        db_active = cur.fetchone()[0]
-        cur.execute("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock'")
-        db_waiting = cur.fetchone()[0]
-        cur.close()
-        db.pool.putconn(conn)
     except Exception:
         pass
 

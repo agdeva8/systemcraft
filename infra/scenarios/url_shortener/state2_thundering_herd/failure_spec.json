@@ -6,48 +6,32 @@
     "addable": [],
     "required_to_advance": []
   },
+  "image": "sc/url-shortener:latest",
   "machine_config": {
     "postgres": {
-      "image": "postgres:15-alpine",
       "memory_mb": 128,
       "nano_cpus": 250000000,
       "environment": {
-        "POSTGRES_DB": "urlshortener",
-        "POSTGRES_USER": "postgres",
-        "POSTGRES_PASSWORD": "postgres"
-      },
-      "postgres_config": {
-        "listen_addresses": "*",
-        "max_connections": "20",
-        "shared_buffers": "32MB",
-        "effective_cache_size": "128MB",
-        "work_mem": "2MB",
-        "maintenance_work_mem": "16MB",
-        "log_min_duration_statement": "100",
-        "log_connections": "on",
-        "log_disconnections": "on"
+        "PG_MAX_CONNECTIONS": "20",
+        "PG_SHARED_BUFFERS": "32MB"
       }
-    },
-    "redis": {
-      "image": "redis:7-alpine",
-      "memory_mb": 64,
-      "nano_cpus": 250000000,
-      "config_src": "infra/shared/redis/redis.conf"
     },
     "app": {
-      "image": null,
-      "build_context": "../../app",
-      "memory_mb": 128,
-      "nano_cpus": 250000000,
+      "image": "sc/url-shortener:latest",
+      "memory_mb": 256,
+      "nano_cpus": 500000000,
       "environment": {
-        "DATABASE_URL": "postgresql://postgres:postgres@sc_{session_id}_postgres:5432/urlshortener",
+        "DATABASE_URL": "postgresql://postgres:postgres@localhost:5432/urlshortener",
         "DB_POOL_SIZE": "5",
         "DB_MAX_OVERFLOW": "0",
-        "REDIS_URL": "redis://sc_{session_id}_redis:6379",
-        "CACHE_TTL": "300"
+        "REDIS_URL": "redis://localhost:6379",
+        "CACHE_TTL": "300",
+        "ENABLE_REDIS": "true",
+        "REDIS_MAXMEMORY": "64mb"
       }
-    },
-    "failure_thresholds": {
+    }
+  },
+  "failure_thresholds": {
     "at_ttl_expiry": {
       "db_cpu_pct_gt": 70,
       "latency_p99_ms_gt": 400,
@@ -61,5 +45,4 @@
     }
   },
   "note": "Spike is transient. System recovers as cache rebuilds. Fix: stagger TTL with random.randint(240, 360)."
-  }
 }

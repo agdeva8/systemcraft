@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://systemcraft.io/schemas/failure_spec.json",
+  "title": "Failure Spec",
+  "description": "Portable subset of failure_spec.json. Rejects Docker-specific fields (bind mounts, network_mode, cap_add, etc.).",
+
+  "type": "object",
+  "required": ["state", "description", "components", "machine_config"],
+  "additionalProperties": false,
+
+  "properties": {
+    "state": {
+      "type": "string",
+      "description": "State identifier, e.g. state0_baseline"
+    },
+    "description": {
+      "type": "string",
+      "description": "Human-readable description of this state's failure mode"
+    },
+    "components": {
+      "type": "object",
+      "required": ["running"],
+      "additionalProperties": false,
+      "properties": {
+        "running": {
+          "type": "array",
+          "description": "Components booted automatically at state start",
+          "items": { "type": "string" }
+        },
+        "addable": {
+          "type": "array",
+          "description": "Components the user can add (shown as ghost nodes)",
+          "items": { "type": "string" }
+        },
+        "required_to_advance": {
+          "type": "array",
+          "description": "Components that must be running before next state unlocks",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "machine_config": {
+      "type": "object",
+      "description": "Per-component machine configuration. Keys are component names.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "image": {
+            "type": "string",
+            "description": "Docker image reference (digest-pinned in production)"
+          },
+          "memory_mb": {
+            "type": "integer",
+            "minimum": 16,
+            "description": "Memory limit in megabytes"
+          },
+          "nano_cpus": {
+            "type": "integer",
+            "minimum": 10000000,
+            "description": "CPU limit in nano CPUs (1e9 = 1 CPU)"
+          },
+          "command": {
+            "description": "Override the container command",
+            "oneOf": [
+              { "type": "string" },
+              { "type": "array", "items": { "type": "string" } }
+            ]
+          },
+          "environment": {
+            "type": "object",
+            "description": "Environment variables injected at boot",
+            "additionalProperties": { "type": "string" }
+          },
+          "ports": {
+            "type": "object",
+            "description": "Port mappings (container_port -> host_port or null for auto)",
+            "additionalProperties": {
+              "oneOf": [
+                { "type": "integer", "minimum": 1, "maximum": 65535 },
+                { "type": "null" }
+              ]
+            }
+          },
+          "restart_policy": {
+            "type": "string",
+            "enum": ["no", "always", "on-failure", "unless-stopped"],
+            "description": "Container restart policy"
+          },
+          "health_check": {
+            "description": "Health check command",
+            "oneOf": [
+              { "type": "string" },
+              { "type": "array", "items": { "type": "string" } }
+            ]
+          },
+          "health_check_timeout": {
+            "type": "number",
+            "minimum": 1,
+            "description": "Health check timeout in seconds"
+          },
+          "health_check_interval": {
+            "type": "number",
+            "minimum": 0.5,
+            "description": "Health check poll interval in seconds"
+          },
+          "postgres_config": {
+            "type": "object",
+            "description": "PostgreSQL server configuration parameters (applied via -c flags)",
+            "additionalProperties": { "type": "string" }
+          },
+          "config_src": {
+            "type": "string",
+            "description": "Path to config file mounted into container (relative to repo root)"
+          },
+          "build_context": {
+            "type": "string",
+            "description": "Path to Docker build context (relative to scenario dir, dev only)"
+          },
+          "app_env_key": {
+            "type": "string",
+            "description": "Env var name injected when component is added (from component_registry)"
+          },
+          "app_env_template": {
+            "type": "string",
+            "description": "Env var value template with {session_id} interpolation"
+          },
+          "opens_file": {
+            "type": "string",
+            "description": "File path to open in the Code panel when this component is added"
+          }
+        }
+      }
+    },
+    "failure_thresholds": {
+      "type": "object",
+      "description": "Metric thresholds that confirm the failure spec is working"
+    },
+    "note": {
+      "type": "string",
+      "description": "Free-form note about this state (not machine-readable)"
+    }
+  }
+}
