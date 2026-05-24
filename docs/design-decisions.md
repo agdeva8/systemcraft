@@ -28,15 +28,34 @@ Every non-obvious architectural or product choice, with the reasoning behind it.
 
 ### Fly Machines API for production session isolation
 
-**Decision:** Production sessions run on [Fly Machines API](https://fly.io/docs/machines/api/) — each component (Postgres, Redis, Kafka, etc.) is an individual Fly Machine (a Firecracker microVM). Local development uses Docker directly.
+**Decision:** Production sessions run on [Fly Machines API](https://fly.io/docs/machines/api/) — each component (Postgres, Redis, Kafka, etc.) is an individual Fly Machine (a Firecracker microVM). One Fly app per session (`sc-<session_id>`), destroyed on session end. Local development uses the Docker Engine REST API directly (see "Docker Engine REST API over the Python SDK").
 
-**Why:** Fly Machines give Firecracker-level VM isolation (same as AWS Lambda) without building a custom orchestrator. Docker images work directly — Fly converts them to rootfs automatically. The Machines API is a clean REST interface to boot/stop/destroy VMs with resource limits, and Fly handles private networking between machines in the same app.
+**Why:** Fly Machines give Firecracker-level VM isolation (same as AWS Lambda) without building a custom orchestrator. Docker images work directly — Fly converts them to rootfs automatically. The Machines API is a clean REST interface to boot/stop/destroy VMs with resource limits, and Fly handles private networking between machines in the same app (6PN).
 
 **Why not raw Firecracker:** You'd spend 6–8 weeks building what Fly already built (rootfs pipeline, TAP devices, kernel management, console proxy). Fly's API is a 1–2 week integration instead.
 
 **Why not Docker only:** Docker uses kernel namespaces + cgroups. A malicious user can potentially escape namespace isolation — the shared kernel attack surface is real. For a product where users run real shells (`psql`, `redis-cli`) inside your infrastructure, VM-level isolation is the right boundary. Resource limits are also enforced by the hypervisor, not cgroup weights, which matters for the engineered failure modes.
 
-**Local dev:** Docker Compose or `docker run` directly. `session_manager.py` accepts a `--local` flag (or `SESSION_BACKEND=docker` env var) that switches to the Docker SDK. The interface is identical — the backend is swappable.
+**Trade-off matrix — why each alternative was rejected:**
+
+| Platform | Multi-machine private net per session | Strict per-machine limits | Exec into running machine | Delta ops (replace 1 component) | Cold start ≤30s | Docker images unmodified | Verdict |
+|---|---|---|---|---|---|---|---|
+| **Fly Machines** | ✅ 6PN per app | ✅ Firecracker | ✅ REST exec | ✅ stop+create one | ✅ 3-5s | ✅ | **Chosen** |
+| Modal | ❌ compute-job model | ✅ | partial | ❌ single-sandbox | ✅ sub-s | partial | Wrong shape |
+| E2B | ❌ one sandbox = one VM | ✅ | ✅ | ❌ | ✅ sub-s | ✅ inside sandbox | Wrong granularity |
+| AWS Fargate | ⚠️ heavy | ✅ Firecracker | ✅ ECS Exec | ⚠️ slow ENI | ❌ 30-60s | ✅ | Latency wrong |
+| GCP Cloud Run | ❌ single container | ✅ | ❌ no exec | ❌ | ✅ | ✅ | No |
+| K8s + Kata/gVisor | ✅ build it | ✅ | ✅ | ✅ | ✅ | ✅ | Ops burden too high pre-PMF |
+| Coder / Gitpod | ✅ | ✅ | ✅ | partial | ⚠️ | ✅ | Pricing/lifecycle wrong |
+| Raw Firecracker on EC2 | build it | build it | build it | build it | depends | ✅ | 6-8 weeks of work you don't need |
+
+**Modal** is a compute platform (run Python in a sandbox). It does not model "session = network of long-running named services." Excellent for LLM-sandbox use cases; wrong for this.
+
+**E2B** is the best LLM-shell sandbox, but one sandbox = one VM. Running Postgres+Redis+app inside one sandbox returns to a shared kernel between *your* components, defeating per-component isolation. Also can't replace just Redis without recreating the whole sandbox.
+
+**Fargate** uses the right isolation primitive (Firecracker) but is built for long-running tasks. 30-60s task-start latency × 6 components = unacceptable session boot. Per-task billing minimums and ENI provisioning burn unit economics at a 45-min lifecycle.
+
+**Local dev:** `session_manager.py` is built around a `SessionBackend` Protocol (see below). `SESSION_BACKEND=docker` (default) uses `DockerBackend` against the Docker Engine REST API via httpx. `SESSION_BACKEND=fly` uses `FlyBackend` against the Machines API. Same interface — the backend is swappable.
 
 ---
 
@@ -295,3 +314,111 @@ CPU at 1 shared vCPU is enough to run queries fast — so CPU is never the bottl
 **Decision:** `POST /session/create` accepts an optional `boot_state` parameter (defaults to `state0_baseline`).
 
 **Why:** Concept-first navigation requires booting directly into a mid-scenario broken state (`state2_thundering_herd`) without sitting through the prior tiers. Without this parameter, the only entry point is `state0_baseline`, which breaks the concept-first UX entirely.
+
+---
+
+## Production Architecture (refined May 2026)
+
+### `SessionBackend` Protocol as the portability boundary
+
+**Decision:** All session orchestration goes through a single Python `Protocol` named `SessionBackend`, defined in `backend/session_backend.py`. Each platform (Docker for local, Fly for prod, future K8s) implements the Protocol as its own class under `backend/backends/`. The rest of the codebase only knows about the Protocol and platform-neutral dataclasses (`ComponentSpec`, `ExecHandle`, `SessionHealth`) — never about Docker, Fly, or K8s types.
+
+**Why:** The 8 scenarios, frontend, contract, KB, LLM logic, observability are all platform-agnostic and stay that way as long as platform details don't leak above the backend boundary. Without an explicit interface contract, those details creep into route handlers, error handling, and tests, and the abstraction frays. Forcing every platform call to go through one Protocol is the cheapest insurance against that.
+
+**Rules that keep the abstraction honest** (enforced in code review):
+- No imports of the `docker` SDK, `flyctl`, `kubernetes` client, or `subprocess` for orchestration outside `backend/backends/`
+- All errors normalize through a `SessionBackendError` hierarchy — `main.py` never catches platform exceptions
+- Backends only translate calls to their platform. Everything else (validation, registry lookup, boot ordering, logging) lives in `SessionManager` above the backend
+- The contract test suite (`backend/tests/test_session_backend_contract.py`) is parametrized over backends. Adding a future `K8sBackend` is "write the class, append `'k8s'` to the fixture, all tests run."
+
+**Why a Protocol and not an ABC:** Pythonic structural typing; no inheritance requirement; easy to mock with simple stand-ins. `@runtime_checkable` lets us assert at runtime if needed.
+
+---
+
+### Docker Engine REST API over the Python SDK
+
+**Decision:** `DockerBackend` calls the Docker Engine REST API directly via httpx (Unix socket transport). It does **not** use the `docker` Python SDK. `FlyBackend` calls Fly's Machines API via httpx. Both backends are structurally identical: httpx client, base URL, REST in/JSON out, raise on HTTP errors.
+
+**Why:** The SDK wraps the Docker API in an object hierarchy (`docker.models.containers.Container`, `Network`, `Image`). If `DockerBackend` uses the SDK, it leaks an object-shaped mental model and an object-shaped test pattern that `FlyBackend` (raw httpx) doesn't have. Two backends, two shapes — symmetry breaks. Forcing both to be httpx-shaped costs ~1-2 days extra work (Docker's exec endpoint uses HTTP hijacking with multiplex framing, ~150 LOC) and buys cleaner symmetry forever.
+
+**Trade-off:** Streaming endpoints (`/containers/<id>/exec`, `/containers/<id>/logs`) use Docker's hijacked-HTTP protocol with 8-byte multiplex headers per chunk. We implement this once in `backend/backends/docker_exec.py`, encapsulated behind the `ExecHandle` Protocol so nothing above the backend sees it. The SDK would have handled this — we trade that convenience for shape symmetry.
+
+**Dependencies:**
+- `httpx[http2]` — both backends (and the rest of the app for HTTP)
+- `websockets` — exec/log streaming handles
+- `docker` (Python SDK) — **removed from `backend/requirements.txt`**
+
+---
+
+### `STRICT_LOCAL=true` mode for high-fidelity dev runs
+
+**Decision:** `DockerBackend` accepts a `STRICT_LOCAL=true` env var. When set, it enforces Fly-like behaviors locally — hard cgroup limits (`--memory-swap=<memory>`), images pulled only from `registry.fly.io`, `failure_spec.json` schema validation rejects any field outside the portable subset, hostname aliases mimic Fly's `<component>.sc-<id>.internal` pattern, init ordering goes through `get_health()` polling rather than Docker `depends_on`.
+
+**Why:** Devs run normally most of the time (fast, forgiving). CI runs with `STRICT_LOCAL=true` so drift between local Docker behavior and Fly Firecracker behavior is caught at PR time, not in staging.
+
+**Trade-off:** Slower local iteration with the flag on. Worth it in CI; opt-out for hot dev loops.
+
+---
+
+### Backend hosting on Fly (not AWS) despite available AWS credits
+
+**Decision:** The backend (FastAPI) is deployed as a Fly app (`systemcraft-backend`, 2× shared-cpu-1x for HA). The team has $200/6mo of AWS credits; those are spent on SES, Route 53, and ancillary services — not on backend compute.
+
+**Why:** The backend constantly calls the Fly Machines API to create/modify session machines. Co-located on Fly, those calls are sub-10ms in-region. Moved to AWS, every call adds 50–100ms RTT over the public internet — session create (6 machine boots) gains 300–600ms of pure latency. Saving $5/month to add 100ms to every session interaction is a bad trade.
+
+**Where AWS credits go instead:**
+- SES for magic-link auth emails (`$0.10` per 1000 emails — credits last effectively forever)
+- Route 53 for DNS (~$0.50/mo per zone)
+- S3 / Lambda / CloudWatch as buffer/backup services if needed
+
+**Re-evaluate at:** month 6 (credit expiry) and at scale (>100K sessions/month) — at which point bare-metal compute becomes interesting.
+
+---
+
+### Cloudflare Pages for frontend hosting
+
+**Decision:** The Vite/React SPA is served from Cloudflare Pages on a custom domain. Cloudflare's proxy (orange-cloud DNS) is also placed in front of the Fly backend at `api.systemcraft.io` for free WAF/DDoS.
+
+**Why:** Cloudflare Pages is free with unlimited bandwidth. Vercel and Netlify cap free-tier bandwidth at 100 GB/mo. GitHub Pages caps at 1 GB/mo. AWS S3+CloudFront would burn credits for ~$2-5/mo and add setup (bucket policy, distribution, cache invalidation) for $0 actual savings (Cloudflare is free). Cloudflare's edge network is faster in most regions per public benchmarks, and the integrated WAF/DDoS layer would otherwise cost $$$ on AWS.
+
+**Trade-off:** Locks us into Cloudflare's edge runtime if we ever need edge functions. Acceptable — they're optional and we can leave anytime (static SPA is portable).
+
+---
+
+### One Fly app per session (initially)
+
+**Decision:** Production creates one Fly app per session, named `sc-<session_id>`. The app contains all the session's machines (app, postgres, redis, …) on its own 6PN network. Session teardown deletes the app, which deletes all its machines in one call.
+
+**Why:** Cleanest isolation boundary — each session has its own private network with no possibility of cross-session traffic. Easiest tear-down: `DELETE /v1/apps/sc-<session_id>` ends everything.
+
+**When to revisit:** If Fly's app-count quota becomes a problem at 10K+ sessions/month, fall back to "one shared Fly app with machines tagged per session." Network isolation is then enforced by Fly's private network ACLs. The `SessionBackend` Protocol hides this from the rest of the code — only `FlyBackend` changes.
+
+---
+
+### Image registry: `registry.fly.io` mirror, digest-pinned references
+
+**Decision:** All scenario component images (custom app images plus stock Postgres/Redis/Kafka/etc.) are pushed to `registry.fly.io`. `failure_spec.json` references them by digest (`@sha256:...`), not tag.
+
+**Why:** Docker Hub has rate limits and is occasionally slow on cold pulls. `registry.fly.io` is co-located with Fly Machines — pulls are fast and reliable. Digest pinning makes every deploy byte-identical and reproducible; tag-pinning would let upstream images drift.
+
+**CI flow:** Two image-build tracks. (1) Backend image rebuilds when `backend/**` changes, tagged by git SHA, deployed via `flyctl deploy`. (2) Each scenario's app image rebuilds only when its folder changes, tagged by SHA, pushed to `registry.fly.io`, and `failure_spec.json` digest references are auto-updated in the same PR.
+
+---
+
+### Robust deployment pipeline (digest-pinned, staging gate, auto-rollback)
+
+**Decision:** All deploys go through GitHub Actions. On PR: lint + tests + contract test suite (Docker; Fly nightly or on backend-touching PRs) + scenario validator on Fly staging + frontend preview deploy. On merge to main: image builds + secrets validation + DB migrations (separate, forward-compatible) + `flyctl deploy --strategy rolling` + 60s health check before drain + 5-minute smoke test + auto-rollback on failure.
+
+**Why:** What separates a hobby deploy from a robust one isn't speed — it's invariants. Every deploy must be reproducible (digest-pinned), gated (staging passes), monitored (health check), recoverable (auto-rollback), and idempotent. Without these, prod incidents become weekend work; with them, the worst case is a 5-minute window of degraded service.
+
+**Invariants** (every deploy):
+1. Digest-pinned images, never `:latest`
+2. Staging gate — prod blocked unless staging green within the last hour
+3. Health check before promotion — new release answers 200 /health for 60s before old drains
+4. Auto-rollback on smoke failure within 5min
+5. DB migrations forward-compatible, run separately from app deploy
+6. Secrets validated pre-deploy (`flyctl secrets list` matches required set)
+7. Contract tests gate every PR
+8. Observability hooked up before launch
+9. Idempotent everything (re-running any step is safe)
+10. No manual prod steps

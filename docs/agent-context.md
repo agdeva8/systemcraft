@@ -25,11 +25,18 @@ systemcraft_build_plan.md   ← Week-by-week timeline.
 
 backend/
   main.py                   ← FastAPI app entry point. All routes.
-  session_manager.py        ← Session lifecycle: create network + boot component machines, add/remove/replace machines, destroy session. Production = Fly Machines API. Local dev = Docker SDK. Interface is the same either way.
+  session_manager.py        ← Orchestrator: validates `addable`, reads `failure_spec.json`/`component_registry.json`, polls health for boot ordering. Uses a `SessionBackend` impl. **No platform-specific code here.**
+  session_backend.py        ← Protocol + ComponentSpec/ExecHandle/SessionHealth dataclasses + normalized error hierarchy. THE portability boundary.
+  backends/
+    docker_backend.py       ← Local dev. httpx vs Docker Engine REST API (`/v1.43/`) via Unix socket. NO `docker` SDK.
+    docker_exec.py          ← Docker hijack + multiplex framing for exec/log streams. Encapsulated; exposes only ExecHandle.
+    fly_backend.py          ← Prod. httpx vs Fly Machines API (`https://api.machines.dev/v1/`). One Fly app per session.
+  tests/
+    test_session_backend_contract.py  ← Pytest, parametrized over backends. Adding a new backend = append one fixture row.
   metrics_collector.py      ← Prometheus scrape → SSE stream.
   catalog_data.py           ← Concept catalog data access.
   internals/                ← Per-datastore parsers (postgres, redis; cassandra/kafka/es missing).
-  requirements.txt
+  requirements.txt          ← httpx[http2] + websockets. `docker` SDK removed.
 
 systemcraftUI/
   src/
@@ -80,9 +87,12 @@ docs/                       ← You are here.
 ```bash
 # Prerequisites: Docker 24+, Python 3.11+, Node 18+, k6, ANTHROPIC_API_KEY
 
-# 1. Backend (SESSION_BACKEND=docker routes session_manager to Docker SDK)
+# 1. Backend (SESSION_BACKEND=docker routes session_manager → DockerBackend → Docker Engine REST API via Unix socket)
 cd backend && pip install -r requirements.txt
 SESSION_BACKEND=docker uvicorn main:app --reload
+
+# Optional: high-fidelity mode (mimics Fly behaviors — strict cgroup limits, registry.fly.io only, etc.)
+SESSION_BACKEND=docker STRICT_LOCAL=true uvicorn main:app --reload
 
 # 2. Frontend
 cd systemcraftUI && npm install && npm run dev
@@ -126,11 +136,21 @@ fly deploy --config fly.toml
 
 2. **`llm/socratic_system_prompt.txt` constraints are non-negotiable** — one question per response, max 3 sentences, references specific metric values, never explains. If you tune the prompt, verify all 4 constraints hold across 20+ diverse inputs before merging.
 
-3. **Session machine naming convention: `sc_{session_id}_{component}`** — every machine/container for a session follows this prefix. Session teardown kills everything matching `sc_{session_id}_*`. Do not name machines any other way or teardown will miss them.
+3. **Session naming convention** — production uses one Fly app per session named `sc-{session_id}`; local Docker uses a network and container prefix `sc_{session_id}_*`. Both backends translate from the same input. Don't name resources any other way or teardown will miss them.
 
 4. **KB content lives in `knowledge-base/md/`** — never use the HTML originals for LLM context or in-app rendering.
 
 5. **The failure specs are engineered, not discovered** — do not run infra changes and eyeball results. Every scenario state has a `failure_spec.json` with a `machine_config` block. The session manager reads this to know what resource limits to apply. Run the verification checklist in `CLAUDE.md` after any infra change.
+
+6. **No `docker` SDK imports anywhere.** All Docker calls go through `DockerBackend` via httpx against the Docker Engine REST API. The `docker` package is not in `backend/requirements.txt`.
+
+7. **No `subprocess` / shell-out for orchestration.** No raw `docker exec`, `flyctl`, `kubectl`. All exec goes through `session_manager.exec_in_component()` which returns an `ExecHandle`.
+
+8. **No platform-specific fields in `failure_spec.json`.** Schema validated against `infra/failure_spec.schema.json`. Allowed fields only: `image`, `cmd`, `env`, `memory_mb`, `cpus`, `ports`, `restart_policy`, `health_check`. No bind mounts, no `network_mode`, no `cap_add`.
+
+9. **No hardcoded hostnames in scenario app code.** Apps read connection info from env vars (`DATABASE_URL`, `REDIS_URL`) that the backend injects at boot. `socket.gethostbyname('postgres')` is banned.
+
+10. **The contract test suite (`test_session_backend_contract.py`) gates every PR.** Both `DockerBackend` and `FlyBackend` must pass it. Changes to either backend require running the full suite against both.
 
 ### Conventions
 
@@ -183,39 +203,74 @@ Follow the build order in `CLAUDE.md` exactly:
 
 **No docker-compose.yml files.** `failure_spec.json` is the single source of truth for what runs, what's addable, and what resource limits apply.
 
-### "I want to rewrite session_manager.py"
+### "I want to define the `SessionBackend` Protocol"
 
-The target interface — both Docker and Fly backends must implement these:
+This is P0 #1 — foundation everything else builds on. File: `backend/session_backend.py`. ~200 LOC.
+
+Defines:
+- `ComponentSpec` dataclass — image, cmd, env, memory_mb, cpus, ports, restart_policy, health_check
+- `SessionHealth` dataclass — per-component status + network_ready
+- `ExecHandle` Protocol — async send/recv/close (WebSocket-shaped)
+- `HealthCheck` dataclass — normalized across platforms
+- `SessionBackend` Protocol — `create_session`, `add_component`, `remove_component`, `replace_component`, `destroy_session`, `exec_in_component`, `stream_logs`, `get_health`
+- Error hierarchy — `SessionBackendError`, `ComponentBootError`, `ComponentNotFoundError`, `ExecError`, `QuotaExceededError`, `NetworkError`
+
+No imports of platform-specific libraries here. Pure Python types.
+
+### "I want to write the contract test suite"
+
+File: `backend/tests/test_session_backend_contract.py`. ~20 tests. Establishes the portability guarantee. Parametrized over backends:
 
 ```python
-create_session(session_id: str, scenario: str, boot_state: str) -> None
-    # Creates network sc_{session_id}
-    # Boots app + postgres machines from failure_spec.json machine_config
-    # Names machines sc_{session_id}_app, sc_{session_id}_postgres, etc.
-
-add_component(session_id: str, component: str, config: dict) -> None
-    # Boots one new machine on the session network
-    # Injects env vars into app machine, hot-reloads it
-
-remove_component(session_id: str, component: str) -> None
-    # Stops and deletes one machine, leaves others running
-
-replace_component(session_id: str, component: str, new_config: dict) -> None
-    # Stop + delete + re-boot with new resource limits (e.g. change max_connections)
-
-destroy_session(session_id: str) -> None
-    # Stops and deletes all machines matching sc_{session_id}_*
-    # Removes the session network
-
-exec_in_component(session_id: str, component: str) -> WebSocket
-    # Docker: docker exec into the container
-    # Fly: fly ssh console into the machine
-    # Used by terminal_manager.py for the psql/redis-cli terminal tabs
+@pytest.fixture(params=["docker", "fly"])  # append "k8s" later, no other changes
+def backend(request): ...
 ```
 
-**Install:** `pip install docker` for Docker SDK, `httpx` for Fly Machines API (simple REST calls to `https://api.machines.dev/v1/`).  
-**Switch:** `SESSION_BACKEND` env var — `docker` or `fly`. Default to `docker` in dev, `fly` in prod.  
-**Auth:** Fly requires `FLY_API_TOKEN` env var and a pre-created Fly app per deploy.
+Tests must cover: create/destroy round-trip, idempotent add, replace preserves siblings, replace applies new limits, remove-unknown raises normalized error, exec returns working shell, destroy cleans up all resources, quota exceeded normalized, health reflects actual state, logs stream to completion.
+
+`DockerBackend` tests run on every PR. `FlyBackend` tests run nightly + on any PR that touches `backends/` (needs `FLY_API_TOKEN` in CI secrets).
+
+### "I want to implement `DockerBackend`"
+
+File: `backend/backends/docker_backend.py` + `backend/backends/docker_exec.py`. ~600 LOC + ~150 LOC.
+
+Pattern: httpx async client over Unix socket transport (`uds="/var/run/docker.sock"`, base URL `http://docker/v1.43`). Endpoints used: `/containers/create`, `/containers/<id>/start`, `/containers/<id>/stop`, `/containers/<id>/json`, `/containers/<id>/exec`, `/containers/<id>/logs`, `/networks/create`, `/networks/<id>/connect`, `/images/create` (pull).
+
+The exec/log streaming uses Docker's hijacked HTTP with 8-byte multiplex headers per chunk. Implement in `docker_exec.py`. Expose only `ExecHandle` / `AsyncIterator[bytes]` upward.
+
+**Do not import the `docker` Python SDK.** httpx only.
+
+Pass the contract test suite locally.
+
+### "I want to implement `FlyBackend`"
+
+File: `backend/backends/fly_backend.py`. ~600 LOC.
+
+Pattern: httpx async client against `https://api.machines.dev/v1/` with `Authorization: Bearer <FLY_API_TOKEN>`. One Fly app per session — `POST /v1/apps` to create, `DELETE /v1/apps/<app>` to destroy. `POST /v1/apps/<app>/machines` to boot a component. `PATCH /v1/apps/<app>/machines/<m>/config` to inject env. Exec via Fly's WebSocket endpoint.
+
+Pass the same contract test suite against a Fly staging app. Add CI step.
+
+### "I want to add a `K8sBackend` (or any other backend) later"
+
+1. Create `backend/backends/k8s_backend.py` implementing the `SessionBackend` Protocol
+2. Append `"k8s"` to the `params` list in the contract test fixture
+3. Run the suite — if it passes, the rest of the app works against K8s
+4. **Nothing else changes.** Not `main.py`, not `session_manager.py`, not the frontend, not `failure_spec.json`
+
+If you find yourself needing to change anything above the backend boundary, that's a signal the abstraction has been violated somewhere — fix the leak first, then add the backend.
+
+### "I want to refactor `session_manager.py`"
+
+`session_manager.py` becomes the orchestrator and nothing more. Responsibilities:
+- Pick the backend from `SESSION_BACKEND` env var (`docker` | `fly`)
+- Read `failure_spec.json` and `component_registry.json`
+- Validate component requests against the state's `addable` list
+- Compose `ComponentSpec` objects from `machine_config` + registry data
+- Poll `backend.get_health()` for boot ordering (don't rely on `depends_on`)
+- Inject env vars (e.g. `REDIS_URL`) into the app machine via the registry's `app_env_template`
+- Emit session events to observability (Sentry breadcrumbs, structured logs)
+
+No `docker.`, no httpx calls to platform APIs, no platform-specific exception types in this file.
 
 ### "I want to tune the Socratic loop"
 
@@ -232,6 +287,21 @@ exec_in_component(session_id: str, component: str) -> WebSocket
 4. Test with `psql -U postgres` in the postgres tab — run `SELECT count(*) FROM urls;` to confirm round-trip
 
 ---
+
+## How CI verifies the abstraction
+
+The portability guarantee is enforced by automation, not discipline. CI runs on every PR:
+
+1. **Lint + type-check** — ruff, mypy on backend; eslint, tsc on frontend
+2. **Unit tests** — backend pytest, frontend vitest
+3. **Contract test suite — Docker backend** — `test_session_backend_contract.py` runs against `DockerBackend`. All ~20 tests must pass.
+4. **Contract test suite — Fly backend** — runs against `FlyBackend` against a Fly staging app. Triggered on every PR that touches `backends/` or `session_*.py`; otherwise nightly.
+5. **Scenario validator** — boots each `failure_spec.json` state on staging Fly, runs k6, asserts `failure_thresholds` within ±10%. Catches cgroup-vs-Firecracker parity drift.
+6. **Frontend preview deploy** — Cloudflare Pages preview URL per branch.
+
+`STRICT_LOCAL=true` is set in CI steps 3 and 5 to maximize dev/prod fidelity.
+
+If you change `SessionBackend` (add a method, change a signature), all backends must be updated in the same PR — partial implementations are blocked by mypy on the Protocol check.
 
 ## If You Get Stuck
 

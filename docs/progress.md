@@ -6,9 +6,39 @@ Last updated: May 2026. Update this file when something meaningful lands or chan
 
 ## Current State
 
-The POC for `url_shortener` is partially playable end-to-end. The core UI components are built. Some wiring is incomplete (metrics accuracy, terminal WebSocket integration is partial, concept-first navigation not yet implemented).
+Productionising the **URL shortener** scenario. One scenario at a time. P0 Foundation and P0 Cost guardrails + auth are **complete**. The backend is fully ported to the SessionBackend Protocol with DockerBackend and FlyBackend implementations. Supabase Auth (magic-link) is integrated with JWT verification and file-based fallback. P1 pre-launch items remain.
 
-**Architecture decision (May 2026):** Production will run on Fly Machines API (Firecracker microVMs) instead of Docker Compose stack teardown. Each session component (Postgres, Redis, etc.) is an individual machine on a private session network. State transitions are delta operations — boot or replace one machine at a time, no full-stack teardown. `session_manager.py` needs a full rewrite to implement this. Local dev uses Docker SDK with the same interface. See `design-decisions.md` for full rationale.
+**Architecture decision (May 2026):** Production runs on Fly Machines API (Firecracker microVMs). Local dev on Docker Engine REST API via httpx (no `docker` Python SDK). Both through a single `SessionBackend` Protocol. A contract test suite parametrized over backends is the portability guarantee.
+
+---
+
+## URL Shortener Productionisation Roadmap
+
+### P0 — Foundation (must land in this order)
+
+- [x] **1. `backend/session_backend.py`** — SessionBackend Protocol + ComponentSpec / ExecHandle / SessionHealth / HealthCheck dataclasses + normalized error hierarchy. ~200 LOC.
+- [x] **2. `backend/backends/docker_backend.py` + `docker_exec.py`** — httpx against Docker Engine REST API at `/v1.43/` via Unix socket. No `docker` SDK. Docker exec multiplex framing encapsulated in docker_exec.py. ~750 LOC.
+- [x] **3. Refactor `backend/session_manager.py`** — orchestrator only. Reads `failure_spec.json` + `component_registry.json`. Validates `addable`. Polls `get_health()` for boot ordering. Picks backend from `SESSION_BACKEND` env var. No platform-specific code.
+- [x] **4. Update `backend/main.py` + `requirements.txt`** — remove `docker` SDK import, add `httpx[http2]` + `websockets`. Terminal WebSocket, config apply, metrics all go through `SessionBackend`.
+- [x] **5. `infra/failure_spec.schema.json`** — JSON Schema for portable subset. Only: image, cmd, env, memory_mb, cpus, ports, restart_policy, health_check. Reject bind mounts, network_mode, cap_add.
+- [x] **6. Clean up url_shortener** — remove docker-compose.yml from all 4 states. Remove stale per-state app/main.py copies (shared app code is authoritative).
+- [x] **7. `backend/tests/test_session_backend_contract.py`** — pytest parametrized over backends. ~20 tests. Portability guarantee.
+- [x] **8. `backend/backends/fly_backend.py`** — httpx against Fly Machines API. One Fly app per session. Must pass contract test suite. ~600 LOC.
+
+### P0 — Cost guardrails + auth
+
+- [x] **9. Session lifecycle reaper** — background task destroys sessions past 45-min TTL. Idempotent. Survives backend restart.
+- [x] **10. Per-session Opus call cap** — hard ceiling of ~30 diagnose calls per session.
+- [x] **11. Per-user concurrent session cap** — start at 1.
+- [x] **12. Supabase Auth (magic-link)** — `backend/auth.py` (JWT verify, magic link), `backend/persistence.py` (Supabase Postgres + file fallback), auth endpoints (`/api/auth/login`, `/api/auth/verify`, `/api/auth/session`), session ownership verification on all mutation endpoints. `infra/supabase_schema.sql` for DB setup.
+
+### P1 — Pre-launch
+
+- [ ] **13. Prompt caching on Opus calls** — system prompt + KB context. Biggest cost lever.
+- [ ] **14. Image registry pre-warming** — push postgres:15-alpine, redis:7-alpine to registry.fly.io, pin by digest.
+- [ ] **15. Frontend production deploy** — Cloudflare Pages, custom domain, Cloudflare proxy in front of Fly backend.
+- [ ] **16. Operational observability** — Sentry + structured logs + OTel traces.
+- [ ] **17. Robust deployment pipeline** — GitHub Actions. Digest-pinned, staging gate, health-check-before-promotion, auto-rollback.
 
 ---
 
@@ -18,99 +48,42 @@ The POC for `url_shortener` is partially playable end-to-end. The core UI compon
 
 | Component | Status | Notes |
 |---|---|---|
-| `infra/component_registry.json` | ❌ Not started | Defines every addable component: image, limits, app env key, `opens_file` |
-| `url_shortener` — failure_spec.json (4 states) | ⚠️ Needs migration | Docker Compose files exist but must be converted to `failure_spec.json` with `running`/`addable`/`required_to_advance`/`machine_config` |
-| `url_shortener` — app code (env-activated modules) | ❌ Not started | App must be rewritten with `integrations/cache.py` pattern — env-activated, no hardcoded Redis assumption |
-| `write_scaling` | ❌ Not started | |
-| `fan_out` | ❌ Not started | |
-| `rate_limiting` | ❌ Not started | |
-| `blob_store` | ❌ Not started | |
-| `stream_proc` | ❌ Not started | |
-| `search` | ❌ Not started | |
-| `consistency` | ❌ Not started | |
+| `infra/component_registry.json` | ✅ Done | postgres + redis entries |
+| `url_shortener` — failure_spec.json (4 states) | ✅ Done | All 4 states have failure_spec.json |
+| `url_shortener` — docker-compose.yml (4 states) | ⚠️ To be removed | Replaced by failure_spec.json as single source of truth |
+| `url_shortener` — app code (env-activated) | ✅ Done | integrations/cache.py pattern working |
+| `infra/failure_spec.schema.json` | ✅ Done | Portable subset schema |
+| `infra/supabase_schema.sql` | ✅ Done | Supabase saved_sessions table + RLS |
+| Other 7 scenarios | ❌ Not started | Deferred — url_shortener first |
 
 ### Backend (`backend/`)
 
 | File | Status | Notes |
 |---|---|---|
-| `main.py` | ✅ Built | FastAPI app, routes wired to contract.json |
-| `session_manager.py` | ⚠️ Needs rewrite | Currently uses Docker Compose stack teardown. Must be rewritten as component-level delta operations with dual-backend (Docker SDK for local, Fly Machines API for prod). See `agent-context.md` for target interface. |
-| `metrics_collector.py` | ✅ Built | Prometheus scrape + SSE stream |
-| `catalog_data.py` | ✅ Built | Concept catalog data layer |
-| `internals/` (Postgres, Redis) | ✅ Built | `pg_stat_activity`, `redis-cli INFO` parsers |
-| `internals/` (Cassandra, Kafka, Elasticsearch) | ❌ Not started | Needed for scenarios 2–8 |
+| `session_backend.py` | ✅ Done | Protocol + ComponentSpec/ExecHandle/SessionHealth/HealthCheck |
+| `backends/docker_backend.py` | ✅ Done | httpx against Docker Engine REST API /v1.43/ |
+| `backends/docker_exec.py` | ✅ Done | Docker multiplex framing (8-byte header) |
+| `backends/fly_backend.py` | ✅ Done | httpx against Fly Machines API |
+| `main.py` | ✅ Done | SessionBackend Protocol throughout, auth endpoints, ownership checks |
+| `session_manager.py` | ✅ Done | Orchestrator only, delegates to SessionBackend + persistence |
+| `metrics_collector.py` | ✅ Done | Uses backend.exec_in_component(), no subprocess |
+| `auth.py` | ✅ Done | Supabase magic-link, JWT verify, X-User-Tag fallback |
+| `persistence.py` | ✅ Done | Supabase Postgres + JSON file fallback |
+| `tests/test_session_backend_contract.py` | ✅ Done | ~14 contract tests parametrized over backends |
 
 ### Frontend (`systemcraftUI/`)
 
 | Component | Status | Notes |
 |---|---|---|
-| `Landing.jsx` | ✅ Built | Landing page |
-| `Session.jsx` | ✅ Built | Main simulator session container |
-| `DiagramPanel.jsx` | ✅ Built | React Flow architecture diagram |
-| `CodePanel.jsx` | ✅ Built | Monaco editor, TODO navigation, Apply button |
-| `TerminalPanel.jsx` | ⚠️ Partial | xterm.js renders, WebSocket terminal proxy needs work |
-| `AiPanel.jsx` | ✅ Built | Socratic chat loop UI |
-| `TutorPanel.jsx` | ✅ Built | Tutor/hint panel |
-| `Scorecard.jsx` | ✅ Built | Post-tier scorecard |
-| `FloatingWrapper.jsx` | ✅ Built | Floating panel wrapper |
-| Concept catalog landing (`/`) | ⚠️ Partial | Landing exists, full concept grid not wired to catalog |
-| Concept-first route (`/concept/[slug]`) | ❌ Not started | Reads catalog, boots mapped state, opens KB sidebar |
-| KB sidebar | ❌ Not started | Renders markdown article alongside simulator |
-
-### Contract & LLM
-
-| Component | Status | Notes |
-|---|---|---|
-| `contract.json` | ✅ Done | Locked — do not change without discussion |
-| `llm/socratic_system_prompt.txt` | ✅ Built | Tuned, but not yet run through the full 20-input verification suite |
-| `llm/state_graph.json` | ✅ Built | State machine definition |
-| Llama 3.1 intent classifier | ❌ Not started | Planned for routing before Opus; Opus handles everything currently |
-
-### Knowledge Base
-
-| Component | Status | Notes |
-|---|---|---|
-| `knowledge-base/md/` (66 markdown files) | ✅ Done | Clean markdown, LLM-ready |
-| `knowledge-base/concept_catalog.json` | ✅ Done | 30+ concepts mapped to scenario + state + KB article |
+| Core panels (Diagram, Code, Terminal, AI) | ✅ Built | Working end-to-end for url_shortener |
+| Terminal WebSocket | ✅ Done | Uses SessionBackend exec_in_component() |
+| Concept-first route (`/concept/[slug]`) | ❌ Not started | Deferred |
+| KB sidebar | ❌ Not started | Deferred |
 
 ---
 
 ## Known Issues
 
-- **Metrics numbers feel wrong** — commit `a22f4f5` notes "numbers seems wrong." Prometheus scraping and the SSE payload need a verification pass against actual running containers to confirm values match what the Postgres/Redis internals windows show.
-- **Terminal WebSocket** — `TerminalPanel.jsx` renders but the `docker exec` WebSocket proxy in `terminal_manager.py` may not be fully wired end-to-end. Needs a live test with a running session.
-- **Concept-first navigation** — The `/concept/[slug]` route does not exist. Without it, the concept catalog on the landing page has nowhere to go.
-- **KB sidebar** — Not yet built. Concept-first flow depends on it.
-- **session_manager.py needs a full rewrite** — currently does full Docker Compose stack teardown per state transition. Must become delta operations (add/remove/replace individual component machines). Dual-backend: Docker SDK locally, Fly Machines API in prod. This is the prerequisite for everything else.
-
----
-
-## What Is Next (Ordered by Priority)
-
-1. **Rewrite `session_manager.py`** — implement `create_session`, `add_component` (with `addable` validation), `remove_component`, `replace_component`, `destroy_session`, `exec_in_component`. Dual-backend: `SESSION_BACKEND=docker` (Docker SDK) and `SESSION_BACKEND=fly` (Fly Machines API). See `agent-context.md` for full interface spec. This unblocks everything else.
-2. **Write `infra/component_registry.json`** — entry per component (Redis, Kafka, Cassandra, etc.) with image, resource limits, `app_env_key`, `app_env_template`, `opens_file`.
-3. **Migrate `url_shortener` infra** — convert 4 docker-compose.yml states to `failure_spec.json` with `running`/`addable`/`required_to_advance`/`machine_config`/`failure_thresholds`. Rewrite app code to use env-activated modules (`integrations/cache.py` pattern).
-4. **Fix metrics accuracy** — run `url_shortener/state0_baseline` via new session manager, compare SSE values to raw Postgres/Redis. Fix Prometheus scrape or parsing bugs.
-5. **Wire terminal WebSocket end-to-end** — verify `exec_in_component` works for `psql` and `redis-cli` in a live session.
-6. **Build concept-first route** — `/concept/[slug]` reads `concept_catalog.json`, calls `POST /session/create` with `boot_state`, renders simulator + KB sidebar.
-7. **Build KB sidebar** — renders markdown from `knowledge-base/md/` alongside the simulator.
-8. **Full scenario run-through** — 10 end-to-end sessions on `url_shortener`, verify all failure specs hold.
-9. **Tune Socratic prompt** — 20+ inputs, verify all 4 constraints hold.
-10. **Build remaining 7 scenarios** — one at a time. See build order in `CLAUDE.md`.
-11. **Backend internals parsers** — Cassandra, Kafka, Elasticsearch (needed for scenarios 2, 6, 7).
-
----
-
-## Build Timeline (Original Plan)
-
-From `systemcraft_build_plan.md`:
-
-| Week | Goal |
-|---|---|
-| 1–2 | Environment, contract.json, url_shortener infra, backend core |
-| 3–4 | Frontend scaffold, url_shortener fully playable end-to-end |
-| 5–6 | Remaining 7 scenario infra |
-| 7 | Backend parsers for Cassandra, Kafka, Elasticsearch |
-| 8 | Integration testing, Socratic tuning, polish |
-
-**Current position:** Between weeks 3–4. The POC core is built but not fully wired or verified.
+- **Metrics numbers need verification** — commit `a22f4f5` notes "numbers seems wrong." Verify once SessionBackend rewrite lands.
+- **Concept-first navigation UI** — backend supports it (POST /session/create with boot_state), frontend routes not yet built.
+- **P1 pre-launch items** — prompt caching, image registry, frontend deploy, observability, CI/CD pipeline remain.
