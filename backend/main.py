@@ -24,18 +24,12 @@ class SuppressSSEAccessFilter(logging.Filter):
 uvicorn_access = logging.getLogger("uvicorn.access")
 uvicorn_access.addFilter(SuppressSSEAccessFilter())
 
-# Silence httpx logs from the background log poll task
-class SuppressAppLogsFilter(logging.Filter):
-    def filter(self, record: logging.LogRecord) -> bool:
-        return "/logs" not in record.getMessage()
-
-logging.getLogger("httpx").addFilter(SuppressAppLogsFilter())
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 from dotenv import load_dotenv
 load_dotenv()
 
 import anthropic
-import docker
 import httpx
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Header
 from fastapi.middleware.cors import CORSMiddleware
@@ -45,6 +39,7 @@ from pydantic import BaseModel
 from catalog_data import ALL_CONCEPTS, SCENARIOS, SHELVES, TECHNOLOGIES
 from session_manager import SessionManager, VU_SCALE_FACTOR, MAX_ACTUAL_VUS, RPS_PER_VU
 import metrics_collector as mc
+import auth as auth_module
 
 from contextlib import asynccontextmanager
 
@@ -66,8 +61,8 @@ app.add_middleware(
 )
 
 session_manager = SessionManager()
-if session_manager.client is None:
-    logger.error("Docker daemon not reachable – proceeding without Docker. API endpoints that require Docker will fail.")
+if session_manager.backend is None:
+    logger.error("No session backend loaded – API endpoints that require orchestration will fail.")
 
 SOCRATIC_PROMPT_PATH = Path(__file__).parent.parent / "llm" / "socratic_system_prompt.txt"
 _socratic_prompt: Optional[str] = None
@@ -89,6 +84,17 @@ def get_socratic_prompt() -> str:
                 "Reference specific metric values from the context. Max 3 sentences."
             )
     return _socratic_prompt
+
+
+def _verify_session_ownership(session_id: str, user_tag: Optional[str]) -> None:
+    """Check that a session belongs to the given user_tag.
+    Skips check if session has no user_tag (legacy/anonymous sessions).
+    """
+    if not user_tag:
+        return
+    info = session_manager.get_session_info(session_id)
+    if info and info.get("user_tag") and info["user_tag"] != user_tag:
+        raise HTTPException(status_code=403, detail="session does not belong to this user")
 
 
 # ── Catalog ────────────────────────────────────────────────────────────────────
@@ -114,6 +120,55 @@ def get_scenario(scenario_id: str):
     return scenario
 
 
+# ── Auth ────────────────────────────────────────────────────────────────────────
+
+
+class LoginBody(BaseModel):
+    email: str
+
+
+@app.post("/api/auth/login")
+async def auth_login(body: LoginBody):
+    """Send a magic link to the given email."""
+    result = await auth_module.send_magic_link(body.email)
+    if not result.get("ok"):
+        raise HTTPException(status_code=503, detail=result.get("error", "auth not configured"))
+    return {"ok": True}
+
+
+class VerifyBody(BaseModel):
+    access_token: str
+
+
+@app.post("/api/auth/verify")
+async def auth_verify(body: VerifyBody):
+    """Verify a Supabase JWT and return user info."""
+    decoded = await auth_module.verify_token(body.access_token)
+    if not decoded:
+        raise HTTPException(status_code=401, detail="invalid or expired token")
+    return {
+        "user_id": decoded.get("sub"),
+        "email": decoded.get("email"),
+        "expires_at": decoded.get("exp"),
+    }
+
+
+@app.get("/api/auth/session")
+async def auth_session(authorization: str = Header("")):
+    """Return the current user session from a Bearer token."""
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Bearer token required")
+    token = authorization[7:]
+    decoded = await auth_module.verify_token(token)
+    if not decoded:
+        raise HTTPException(status_code=401, detail="invalid or expired token")
+    return {
+        "user_id": decoded.get("sub"),
+        "email": decoded.get("email"),
+        "expires_at": decoded.get("exp"),
+    }
+
+
 # ── Sessions ───────────────────────────────────────────────────────────────────
 
 class CreateSessionBody(BaseModel):
@@ -127,8 +182,23 @@ class ApplyStateBody(BaseModel):
     state: str
 
 
+MAX_CONCURRENT_SESSIONS = 1  # per-user concurrent session cap
+
 @app.post("/api/session/create")
 async def create_session(body: CreateSessionBody):
+    # Concurrent session cap per user
+    if body.user_tag:
+        active_count = sum(
+            1 for info in session_manager._sessions.values()
+            if info.get("user_tag") == body.user_tag
+        )
+        if active_count >= MAX_CONCURRENT_SESSIONS:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Max {MAX_CONCURRENT_SESSIONS} concurrent session(s) per user. "
+                       "End your current session before starting a new one.",
+            )
+
     session_id = str(uuid.uuid4())
     boot_state = body.boot_state or "state0_baseline"
     try:
@@ -136,20 +206,12 @@ async def create_session(body: CreateSessionBody):
     except Exception as e:
         logger.error("Session create failed:\n%s", traceback.format_exc())
         raise HTTPException(status_code=500, detail=str(e))
-    info = session_manager.get_session_info(session_id) or {}
 
-    # Auto-save if user_tag provided, so session survives refresh
-    saved_id = None
+    # Attach user_tag to session
     if body.user_tag:
-        try:
-            entry = session_manager.save_session(
-                session_id, body.user_tag,
-                label=f"{body.concept_target or body.scenario}",
-                concept_slug=body.concept_target or "",
-            )
-            saved_id = entry["saved_id"]
-        except Exception as e:
-            logger.warning("Auto-save failed for %s: %s", session_id, e)
+        session_manager._sessions[session_id]["user_tag"] = body.user_tag
+
+    info = session_manager.get_session_info(session_id) or {}
 
     return {
         "session_id": session_id,
@@ -157,7 +219,7 @@ async def create_session(body: CreateSessionBody):
         "scenario": body.scenario,
         "concept_target": body.concept_target,
         "boot_time_ms": boot_time_ms,
-        "saved_id": saved_id,
+        "saved_id": None,
         "running_components": info.get("running_components", []),
         "addable_components": info.get("addable_components", []),
         "required_to_advance": info.get("required_to_advance", []),
@@ -169,24 +231,14 @@ async def get_session(session_id: str):
     info = session_manager.get_session_info(session_id)
     if info:
         return info
-    # Session not in memory — try to recover from saved state
-    saved = session_manager.find_saved_by_session_id(session_id)
-    if saved:
-        logger.info("Recovering session %s from saved state", session_id[:8])
-        try:
-            await session_manager.recover_session(saved)
-            info = session_manager.get_session_info(session_id)
-            if info:
-                return info
-        except Exception as e:
-            logger.warning("Failed to recover session %s: %s", session_id[:8], e)
     raise HTTPException(status_code=404, detail="session not found")
 
 
 @app.post("/api/session/{session_id}/state")
-async def apply_state(session_id: str, body: ApplyStateBody):
+async def apply_state(session_id: str, body: ApplyStateBody, x_user_tag: str = Header("")):
     if not session_manager.get_session_info(session_id):
         raise HTTPException(status_code=404, detail="session not found")
+    _verify_session_ownership(session_id, x_user_tag or None)
     try:
         await session_manager.transition_state(session_id, body.state)
     except Exception as e:
@@ -195,7 +247,8 @@ async def apply_state(session_id: str, body: ApplyStateBody):
 
 
 @app.delete("/api/session/{session_id}")
-async def destroy_session(session_id: str):
+async def destroy_session(session_id: str, x_user_tag: str = Header("")):
+    _verify_session_ownership(session_id, x_user_tag or None)
     await session_manager.destroy_session(session_id)
     return {"ok": True}
 
@@ -208,12 +261,12 @@ class SaveSessionBody(BaseModel):
 
 
 @app.post("/api/session/{session_id}/save")
-def save_session(session_id: str, body: SaveSessionBody, x_user_tag: str = Header("")):
+async def save_session(session_id: str, body: SaveSessionBody, x_user_tag: str = Header("")):
     """Snapshots a running session."""
     if not x_user_tag:
         raise HTTPException(status_code=400, detail="X-User-Tag header required")
     try:
-        entry = session_manager.save_session(session_id, x_user_tag, body.label)
+        entry = await session_manager.save_session(session_id, x_user_tag, body.label)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     return entry
@@ -226,7 +279,7 @@ async def find_session_by_concept(user_tag: str = "", concept: str = ""):
         raise HTTPException(status_code=400, detail="user_tag query param required")
     if not concept:
         raise HTTPException(status_code=400, detail="concept query param required")
-    match = session_manager.find_saved_by_concept(user_tag, concept)
+    match = await session_manager.find_saved_by_concept(user_tag, concept)
     if not match:
         raise HTTPException(status_code=404, detail="no saved session for this concept")
     # Check if session is still alive, try recovery if needed
@@ -242,18 +295,18 @@ async def find_session_by_concept(user_tag: str = "", concept: str = ""):
 
 
 @app.get("/api/sessions/saved")
-def list_saved_sessions(x_user_tag: str = Header("")):
+async def list_saved_sessions(x_user_tag: str = Header("")):
     """List all saved sessions for the user identified by X-User-Tag."""
     if not x_user_tag:
         raise HTTPException(status_code=400, detail="X-User-Tag header required")
-    return {"saved": session_manager.list_saved_sessions(x_user_tag), "max": session_manager.MAX_SAVED_PER_USER}
+    return {"saved": await session_manager.list_saved_sessions(x_user_tag), "max": session_manager.MAX_SAVED_PER_USER}
 
 
 @app.delete("/api/sessions/saved/{saved_id}")
-def delete_saved_session(saved_id: str):
+async def delete_saved_session(saved_id: str):
     """Delete a saved session (does not destroy running containers)."""
     try:
-        session_manager.delete_saved_session(saved_id)
+        await session_manager.delete_saved_session(saved_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     return {"ok": True}
@@ -264,10 +317,10 @@ class RenameSessionBody(BaseModel):
 
 
 @app.patch("/api/sessions/saved/{saved_id}/rename")
-def rename_saved_session(saved_id: str, body: RenameSessionBody):
+async def rename_saved_session(saved_id: str, body: RenameSessionBody):
     """Rename a saved session's label."""
     try:
-        entry = session_manager.rename_saved_session(saved_id, body.label)
+        entry = await session_manager.rename_saved_session(saved_id, body.label)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     return entry
@@ -299,7 +352,7 @@ def _enqueue_sse(session_id: str, event: dict) -> None:
 
 
 @app.post("/api/session/{session_id}/component")
-async def add_component(session_id: str, body: dict):
+async def add_component(session_id: str, body: dict, x_user_tag: str = Header("")):
     """Add a component to a running session.
 
     Body: {"component": "redis"}
@@ -307,6 +360,7 @@ async def add_component(session_id: str, body: dict):
     """
     if not session_manager.get_session_info(session_id):
         raise HTTPException(status_code=404, detail="session not found")
+    _verify_session_ownership(session_id, x_user_tag or None)
     component = body.get("component")
     if not component:
         raise HTTPException(status_code=422, detail="'component' field required")
@@ -327,13 +381,14 @@ async def add_component(session_id: str, body: dict):
 
 
 @app.delete("/api/session/{session_id}/component/{component}")
-async def remove_component(session_id: str, component: str):
+async def remove_component(session_id: str, component: str, x_user_tag: str = Header("")):
     """Remove a component from a running session.
 
     Returns: {"component": str, "status": "removed"}
     """
     if not session_manager.get_session_info(session_id):
         raise HTTPException(status_code=404, detail="session not found")
+    _verify_session_ownership(session_id, x_user_tag or None)
     try:
         await session_manager.remove_component(session_id, component)
     except ValueError as e:
@@ -352,14 +407,13 @@ async def metrics_stream(session_id: str):
         info = session_manager.get_session_info(session_id)
         if not info:
             # Try to recover from saved state before giving up
-            saved = session_manager.find_saved_by_session_id(session_id)
+            saved = await session_manager.find_saved_by_session_id(session_id)
             if saved:
                 try:
-                    await session_manager.resume_session(saved["saved_id"])
+                    await session_manager.recover_session(saved)
                     info = session_manager.get_session_info(session_id)
                 except Exception as e:
                     logger.warning("Metrics recovery failed for %s: %s", session_id[:8], e)
-        if not info:
             yield f"data: {json.dumps({'error': 'session not found'})}\n\n"
             return
 
@@ -374,11 +428,12 @@ async def metrics_stream(session_id: str):
                 if not info:
                     yield f"data: {json.dumps({'error': 'session destroyed'})}\n\n"
                     return
-                project = info.get("project_name", "")
-                if project:
-                    data = await mc.collect(project)
+                backend = session_manager.backend
+                if backend:
+                    app_port = await session_manager.get_container_port(session_id, "app", 8080)
+                    data = await mc.collect(backend, session_id, app_port)
                 else:
-                    data = {"error": "no project", "ts": int(time.time() * 1000)}
+                    data = {"error": "no backend", "ts": int(time.time() * 1000)}
                 # Always include current component state so frontend stays in sync
                 data["running_components"] = info.get("running_components", [])
                 data["addable_components"] = info.get("addable_components", [])
@@ -409,10 +464,10 @@ async def heartbeat_ws(websocket: WebSocket, session_id: str):
     info = session_manager.get_session_info(session_id)
     if not info:
         # Try to recover from saved state before giving up
-        saved = session_manager.find_saved_by_session_id(session_id)
+        saved = await session_manager.find_saved_by_session_id(session_id)
         if saved:
             try:
-                await session_manager.resume_session(saved["saved_id"])
+                await session_manager.recover_session(saved)
                 info = session_manager.get_session_info(session_id)
             except Exception as e:
                 logger.warning("Heartbeat recovery failed for %s: %s", session_id[:8], e)
@@ -449,11 +504,25 @@ class DiagnoseBody(BaseModel):
     context: DiagnoseContext
 
 
+MAX_DIAGNOSE_CALLS = 30  # per-session Opus call cap
+
 @app.post("/api/session/{session_id}/diagnose")
-async def diagnose(session_id: str, body: DiagnoseBody):
+async def diagnose(session_id: str, body: DiagnoseBody, x_user_tag: str = Header("")):
+    info = session_manager.get_session_info(session_id)
+    if not info:
+        raise HTTPException(status_code=404, detail="session not found")
+    _verify_session_ownership(session_id, x_user_tag or None)
+
+    # Cost guardrail: per-session Opus call cap
+    call_count = info.get("diagnose_calls", 0)
+    if call_count >= MAX_DIAGNOSE_CALLS:
+        return {
+            "reply": "You've reached the limit of diagnostic calls for this session. Start a new session to continue.",
+            "intent_detected": None, "next_state": None, "show_hint": False,
+        }
+    session_manager._sessions[session_id]["diagnose_calls"] = call_count + 1
+
     api_key = os.getenv("ANTHROPIC_API_KEY")
-    # if not api_key:
-    #     raise HTTPException(status_code=503, detail="ANTHROPIC_API_KEY not configured. Set the environment variable to enable the Socratic tutor.")
 
     client = anthropic.Anthropic(api_key=api_key)
     system = get_socratic_prompt()
@@ -483,7 +552,8 @@ class AssistBody(BaseModel):
 
 
 @app.post("/api/session/{session_id}/assist")
-async def assist(session_id: str, body: AssistBody):
+async def assist(session_id: str, body: AssistBody, x_user_tag: str = Header("")):
+    _verify_session_ownership(session_id, x_user_tag or None)
     if not AI_API_KEY:
         raise HTTPException(status_code=503, detail="AI_API_KEY not configured")
 
@@ -554,101 +624,157 @@ class TrafficBody(BaseModel):
 
 
 @app.post("/api/session/{session_id}/traffic")
-async def set_traffic(session_id: str, body: TrafficBody):
+async def set_traffic(session_id: str, body: TrafficBody, x_user_tag: str = Header("")):
+    _verify_session_ownership(session_id, x_user_tag or None)
     result = await session_manager.start_traffic(session_id, body.virtual_users)
     return result
 
 
-# ── Terminal WebSocket (Docker SDK) ───────────────────────────────────────────
-
-docker_client = docker.APIClient(base_url="unix:///var/run/docker.sock")
-
+# ── Terminal WebSocket (SessionBackend) ──────────────────────────────────────
 
 @app.websocket("/api/session/{session_id}/terminal/{service}")
 async def terminal_ws(websocket: WebSocket, session_id: str, service: str):
     await websocket.accept()
-    info = session_manager.get_session_info(session_id)
-    if not info:
-        await websocket.send_bytes(b"Error: session not found\r\n")
-        await websocket.close(code=4004)
+    backend = session_manager.backend
+    if not backend:
+        try:
+            await websocket.send_bytes(b"Error: no backend loaded\r\n")
+            await websocket.close(code=4004)
+        except RuntimeError:
+            pass
         return
 
-    project = info.get("project_name", f"sc_{session_id}")
-    container_map = {"postgres": "postgres", "redis": "redis", "kafka": "kafka", "app": "app"}
-    component = container_map.get(service, service)
-    container_name = f"{project}_{component}"
+    info = session_manager.get_session_info(session_id)
+    if not info:
+        try:
+            await websocket.send_bytes(b"Error: session not found\r\n")
+            await websocket.close(code=4004)
+        except RuntimeError:
+            pass
+        return
 
     shell_map = {
         "postgres": ["psql", "-U", "postgres", "-d", "urlshortener"],
         "redis": ["redis-cli"],
         "kafka": ["/bin/bash"],
-        "app": ["/bin/sh"],
+        "app": ["/usr/bin/zsh"],
     }
     shell_cmd = shell_map.get(service, ["/bin/sh"])
 
-    loop = asyncio.get_event_loop()
+    async def _create_exec():
+        deadline = time.time() + 30
+        notified = False
+        recovery_attempts = 0
+        MAX_RECOVERY = 3
 
-    raw_sock = None
-    deadline = time.time() + 30
-    notified = False
-    while time.time() < deadline:
-        try:
-            exec_id = await loop.run_in_executor(
-                None,
-                lambda: docker_client.exec_create(
-                    container_name, shell_cmd, tty=True, stdin=True,
-                )["Id"],
-            )
-            sock = await loop.run_in_executor(
-                None,
-                lambda: docker_client.exec_start(exec_id, socket=True, tty=True),
-            )
-            raw_sock = sock._sock
-            break
-        except Exception as e:
-            msg = str(e)
-            if "is not running" in msg or "409" in msg or "No such container" in msg:
+        while time.time() < deadline:
+            try:
+                return await backend.exec_in_component(session_id, service, shell_cmd, tty=True)
+            except Exception as e:
+                msg = str(e)
+
+                # Container exists but is stopped, or doesn't exist
+                if "not running" in msg.lower() or "no such container" in msg.lower() or "not found" in msg.lower():
+                    recovery_attempts += 1
+                    if recovery_attempts > MAX_RECOVERY:
+                        logger.warning(
+                            "terminal: %d recovery attempts failed for %s — giving up",
+                            MAX_RECOVERY, session_id[:8],
+                        )
+                        try:
+                            await websocket.send_bytes(
+                                b"\x1b[31mContainer unreachable after 3 attempts. "
+                                b"Please create a new session.\x1b[0m\r\n"
+                            )
+                        except Exception:
+                            pass
+                        return None
+
+                    # Exponential backoff: 2s, 4s, 8s
+                    delay = 2 ** recovery_attempts
+                    action = "starting" if "not running" in msg.lower() else "recreating"
+                    logger.warning(
+                        "terminal: container %s for %s (attempt %d/%d, next in %ds)",
+                        action, session_id[:8], recovery_attempts, MAX_RECOVERY, delay,
+                    )
+                    try:
+                        await websocket.send_bytes(
+                            f"\x1b[90mcontainer {action} (attempt {recovery_attempts}/{MAX_RECOVERY})...\x1b[0m\r\n".encode()
+                        )
+                    except Exception:
+                        return None
+
+                    # On last attempt, force full recreation
+                    if recovery_attempts == MAX_RECOVERY:
+                        try:
+                            await backend.destroy_session(session_id)
+                        except Exception:
+                            pass
+                    await session_manager.ensure_containers(session_id)
+                    await asyncio.sleep(delay)
+                    continue
+
+                # Some other error — likely transient
+                logger.warning("terminal exec failed for %s/%s: %s", session_id[:8], service, msg[:200])
                 if not notified:
-                    await websocket.send_bytes(b"\x1b[90mwaiting for container\x1b[0m\r\n")
+                    try:
+                        await websocket.send_bytes(b"\x1b[90mwaiting for container\x1b[0m\r\n")
+                    except Exception:
+                        return None
                     notified = True
                 await asyncio.sleep(1.5)
-            else:
-                await websocket.send_bytes(f"Error: {e}\r\n".encode())
-                await websocket.close(code=4005)
-                return
 
-    if raw_sock is None:
-        await websocket.send_bytes(b"Container did not start in time\r\n")
-        await websocket.close(code=4005)
+        return None
+
+    exec_handle = await _create_exec()
+    if exec_handle is None:
+        try:
+            await websocket.send_bytes(b"Container did not start in time\r\n")
+        except Exception:
+            pass
+        try:
+            await websocket.close(code=4005)
+        except RuntimeError:
+            pass  # already closed
         return
 
-    async def read_from_docker():
-        try:
-            while True:
-                data = await loop.run_in_executor(None, lambda: raw_sock.recv(4096))
+    WS_PING_S = 15
+
+    async def read_from_exec():
+        while True:
+            try:
+                data = await exec_handle.recv()
                 if not data:
                     break
                 await websocket.send_bytes(data)
-        except Exception:
-            pass
-        finally:
-            try:
-                await websocket.close()
             except Exception:
-                pass
+                break
 
-    reader_task = asyncio.create_task(read_from_docker())
+    async def ws_ping():
+        while True:
+            await asyncio.sleep(WS_PING_S)
+            try:
+                await websocket.send_json({"type": "ping"})
+            except Exception:
+                return
+
+    reader_task = asyncio.create_task(read_from_exec())
+    ping_task = asyncio.create_task(ws_ping())
 
     try:
         while True:
             data = await websocket.receive_bytes()
-            await loop.run_in_executor(None, lambda d=data: raw_sock.send(d))
+            try:
+                await exec_handle.send(data)
+            except Exception:
+                break
     except WebSocketDisconnect:
         pass
     finally:
-        reader_task.cancel()
+        for task in [reader_task, ping_task]:
+            task.cancel()
         try:
-            raw_sock.close()
+            await exec_handle.close()
         except Exception:
             pass
 
@@ -661,55 +787,56 @@ class ConfigBody(BaseModel):
 
 
 @app.post("/api/session/{session_id}/config")
-async def apply_config(session_id: str, body: ConfigBody):
+async def apply_config(session_id: str, body: ConfigBody, x_user_tag: str = Header("")):
+    backend = session_manager.backend
+    if not backend:
+        raise HTTPException(status_code=503, detail="no backend loaded")
+
     info = session_manager.get_session_info(session_id)
     if not info:
         raise HTTPException(status_code=404, detail="session not found")
-    project = info["project_name"]
+    _verify_session_ownership(session_id, x_user_tag or None)
     t0 = time.time()
-
-    safe_name = body.filename.replace("/", "_").replace("..", "")
-    tmp_path = f"/tmp/sc_{session_id[:8]}_{safe_name}"
 
     prefix = body.filename.split("/")[0]
     if prefix == "postgres":
-        container = f"{project}_postgres"
         dest = "/var/lib/postgresql/data/" + body.filename.split("/", 1)[-1]
-        reload_cmd = ["docker", "exec", container, "psql", "-U", "postgres", "-c", "SELECT pg_reload_conf();"]
+        reload_cmd = ["psql", "-U", "postgres", "-c", "SELECT pg_reload_conf();"]
         reloaded_service = "postgres"
+        target_component = "postgres"
     elif prefix == "redis":
-        container = f"{project}_redis"
         dest = "/etc/redis/" + body.filename.split("/", 1)[-1]
-        reload_cmd = ["docker", "exec", container, "redis-cli", "CONFIG", "REWRITE"]
+        reload_cmd = ["redis-cli", "CONFIG", "REWRITE"]
         reloaded_service = "redis"
+        target_component = "redis"
     else:
-        container = f"{project}_app"
         dest = f"/app/{body.filename}"
-        reload_cmd = ["docker", "exec", container, "kill", "-HUP", "1"]
+        reload_cmd = ["kill", "-HUP", "1"]
         reloaded_service = "app"
+        target_component = "app"
+
+    import base64
+    encoded = base64.b64encode(body.content.encode()).decode()
+    write_cmd = ["sh", "-c", f"echo {encoded} | base64 -d > {dest}"]
 
     try:
-        with open(tmp_path, "w") as f:
-            f.write(body.content)
+        handle = await backend.exec_in_component(session_id, target_component, write_cmd, tty=False)
+        output = b""
+        while True:
+            chunk = await handle.recv()
+            if not chunk:
+                break
+            output += chunk
+        await handle.close()
+    except Exception as e:
+        return {"ok": False, "error": f"write failed: {e}"}
 
-        cp_proc = await asyncio.create_subprocess_exec(
-            "docker", "cp", tmp_path, f"{container}:{dest}",
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        )
-        _, cp_err = await cp_proc.communicate()
-        if cp_proc.returncode != 0:
-            return {"ok": False, "error": "container not running or copy failed"}
-
-        reload_proc = await asyncio.create_subprocess_exec(
-            *reload_cmd,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        )
-        await reload_proc.communicate()
-    finally:
-        try:
-            os.unlink(tmp_path)
-        except Exception:
-            pass
+    try:
+        handle = await backend.exec_in_component(session_id, target_component, reload_cmd, tty=False)
+        await handle.recv()
+        await handle.close()
+    except Exception:
+        pass
 
     return {"ok": True, "reloaded_service": reloaded_service, "reload_ms": int((time.time() - t0) * 1000)}
 
@@ -782,24 +909,23 @@ def get_cheatsheet(session_id: str, service: str):
 
 @app.get("/api/session/{session_id}/internals/postgres")
 async def internals_postgres(session_id: str):
-    info = session_manager.get_session_info(session_id)
-    if not info:
+    if not session_manager.get_session_info(session_id):
         raise HTTPException(status_code=404, detail="session not found")
-    project = info.get("project_name", "")
-    if not project:
-        raise HTTPException(status_code=500, detail="session has no project")
-    return await mc.postgres_internals(project)
+    backend = session_manager.backend
+    if not backend:
+        raise HTTPException(status_code=503, detail="no backend loaded")
+    return await mc.postgres_internals(backend, session_id)
 
 
 @app.get("/api/session/{session_id}/internals/redis")
 async def internals_redis(session_id: str):
-    info = session_manager.get_session_info(session_id)
-    if not info:
+    if not session_manager.get_session_info(session_id):
         raise HTTPException(status_code=404, detail="session not found")
-    project = info.get("project_name", "")
-    if not project:
-        raise HTTPException(status_code=500, detail="session has no project")
-    return await mc.redis_internals(project)
+    backend = session_manager.backend
+    if not backend:
+        raise HTTPException(status_code=503, detail="no backend loaded")
+    return await mc.redis_internals(backend, session_id)
+
 
 
 # ── Logs SSE stream (push-based, reads from session manager's log queue) ─────
