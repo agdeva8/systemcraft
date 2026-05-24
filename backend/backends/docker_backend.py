@@ -1,0 +1,756 @@
+"""
+docker_backend.py — SessionBackend via Docker Engine REST API over httpx.
+
+Single-container-per-session model: each session = ONE container running
+supervisord, which manages postgres, app, redis, etc. as sub-processes.
+
+Connects to the local Docker daemon at unix:///var/run/docker.sock.
+Exec and log streaming use Docker's HTTP connection hijacking with
+multiplex framing, handled by docker_exec.py.
+"""
+
+import asyncio
+import json
+import logging
+import os
+import time
+from typing import Any, AsyncIterator, Optional
+
+import httpx
+
+from session_backend import (
+    ComponentBootError,
+    ComponentNotFoundError,
+    ComponentSpec,
+    ExecError,
+    ExecHandle,
+    HealthCheck,
+    NetworkError,
+    QuotaExceededError,
+    SessionBackend,
+    SessionHealth,
+    ComponentHealth,
+)
+from backends.docker_exec import ExecSocket, MultiplexReader
+
+logger = logging.getLogger(__name__)
+
+DOCKER_SOCK = os.getenv("DOCKER_SOCK", "/var/run/docker.sock")
+DOCKER_API_VERSION = "v1.43"
+STRICT_LOCAL = os.getenv("STRICT_LOCAL", "").lower() == "true"
+
+# Standard ports exposed by the supervisord container
+COMPONENT_PORTS = {"app": 8080, "postgres": 5432, "redis": 6379}
+
+
+class DockerExecHandle:
+    """ExecHandle backed by a Docker multiplex socket (tty=False)."""
+
+    def __init__(self, sock: ExecSocket):
+        self._sock = sock
+
+    async def send(self, data: bytes) -> None:
+        await self._sock.send(data)
+
+    async def recv(self) -> bytes:
+        return await self._sock.recv()
+
+    async def close(self) -> None:
+        await self._sock.close()
+
+
+class TtyExecHandle:
+    """ExecHandle backed by raw socket for TTY exec (tty=True, no multiplex framing).
+
+    Docker sends raw bytes without any multiplex header when Tty=True.
+    """
+
+    def __init__(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ):
+        self._reader = reader
+        self._writer = writer
+        self._closed = False
+
+    async def send(self, data: bytes) -> None:
+        if self._closed:
+            return
+        self._writer.write(data)
+        await self._writer.drain()
+
+    async def recv(self) -> bytes:
+        try:
+            return await self._reader.read(4096)
+        except Exception:
+            return b""
+
+    async def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            try:
+                self._writer.close()
+                await self._writer.wait_closed()
+            except Exception:
+                pass
+
+
+class DockerBackend:
+    """Docker Engine REST API — one supervisord container per session."""
+
+    def __init__(self):
+        self._api_base = f"http://docker/{DOCKER_API_VERSION}"
+
+    # ------------------------------------------------------------------
+    # httpx client
+    # ------------------------------------------------------------------
+
+    def _client(self) -> httpx.AsyncClient:
+        transport = httpx.AsyncHTTPTransport(uds=DOCKER_SOCK)
+        return httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(30.0))
+
+    async def _api(
+        self,
+        method: str,
+        path: str,
+        client: Optional[httpx.AsyncClient] = None,
+        **kwargs,
+    ) -> dict:
+        """Call a Docker API endpoint, return parsed JSON."""
+        url = f"{self._api_base}{path}"
+        async def _do(c: httpx.AsyncClient):
+            resp = await c.request(method, url, **kwargs)
+            if resp.status_code >= 400 and resp.status_code != 404:
+                body = resp.text[:500]
+                if resp.status_code == 409:
+                    logger.debug("Docker API 409: %s %s → %s", method, path, body)
+                    raise QuotaExceededError(body)
+                logger.warning("Docker API %s %s → %d: %s", method, path, resp.status_code, body)
+                raise SessionBackendError(body)
+            if resp.status_code == 404:
+                logger.debug("Docker API 404: %s %s → %s", method, path, resp.text[:500])
+            if resp.status_code == 204 or not resp.content:
+                return {}
+            try:
+                return resp.json()
+            except Exception:
+                return {"body": resp.text}
+
+        if client:
+            return await _do(client)
+        async with self._client() as c:
+            return await _do(c)
+
+    # ------------------------------------------------------------------
+    # Raw socket for hijacked endpoints (exec, logs)
+    # ------------------------------------------------------------------
+
+    async def _hijacked_request(
+        self,
+        method: str,
+        path: str,
+        body: Optional[dict] = None,
+    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        """Open a raw Unix socket, send an HTTP request with upgrade headers,
+        read past the HTTP response, and return the raw reader/writer.
+
+        After this returns, the socket carries Docker multiplex-framed data.
+        """
+        payload = ""
+        if body is not None:
+            payload = json.dumps(body)
+        request_line = (
+            f"{method} /{DOCKER_API_VERSION}{path} HTTP/1.1\r\n"
+            f"Host: docker\r\n"
+            f"Connection: Upgrade\r\n"
+            f"Upgrade: tcp\r\n"
+        )
+        if payload:
+            request_line += (
+                f"Content-Type: application/json\r\n"
+                f"Content-Length: {len(payload)}\r\n"
+            )
+        request_line += "\r\n"
+        if payload:
+            request_line += payload
+
+        reader, writer = await asyncio.open_unix_connection(DOCKER_SOCK)
+        writer.write(request_line.encode())
+        await writer.drain()
+
+        # Read past the HTTP response headers
+        while True:
+            line = await reader.readline()
+            if not line or line == b"\r\n":
+                break
+
+        return reader, writer
+
+    # ------------------------------------------------------------------
+    # Container helpers
+    # ------------------------------------------------------------------
+
+    def _container_name(self, session_id: str) -> str:
+        """Single session container — no component suffix."""
+        return f"sc_{session_id}"
+
+    async def _exec_cmd(
+        self,
+        session_id: str,
+        cmd: list[str],
+        tty: bool = False,
+    ) -> str:
+        """Run a command in the session container and return stdout as string."""
+        try:
+            handle = await self.exec_in_component(session_id, "session", cmd, tty=tty)
+            chunks = []
+            while True:
+                try:
+                    chunk = await asyncio.wait_for(handle.recv(), timeout=5.0)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                except asyncio.TimeoutError:
+                    break
+            await handle.close()
+            return b"".join(chunks).decode(errors="replace")
+        except ComponentNotFoundError:
+            raise
+        except Exception as e:
+            logger.debug("exec cmd error in %s: %s", session_id[:8], e)
+            return ""
+
+    async def _pull_image(self, image: str, client: httpx.AsyncClient) -> None:
+        """Pull a Docker image. No-op if already present."""
+        if ":" not in image:
+            image = f"{image}:latest"
+        try:
+            await self._api("GET", f"/images/{image}/json", client)
+            return
+        except Exception:
+            pass
+        logger.info("Pulling image %s", image)
+        url = f"{self._api_base}/images/create?fromImage={image.replace(':latest', '')}&tag={image.split(':')[-1]}"
+        resp = await client.post(url)
+        async for _ in resp.aiter_lines():
+            pass
+
+    def _spec_to_container_config(self, spec: ComponentSpec) -> dict:
+        """Convert a ComponentSpec to a Docker container create request body."""
+        env_list = [f"{k}={v}" for k, v in spec.env.items()]
+        exposed_ports = {p: {} for p in spec.ports}
+
+        cfg: dict[str, Any] = {
+            "Image": spec.image,
+            "Env": env_list,
+            "ExposedPorts": exposed_ports,
+        }
+        if spec.cmd:
+            cfg["Cmd"] = spec.cmd
+        if spec.hostname:
+            cfg["Hostname"] = spec.hostname
+
+        # Host config (resource limits, ports, volumes, restart)
+        host_cfg: dict[str, Any] = {
+            "Memory": spec.memory_mb * 1024 * 1024,
+            "NanoCpus": int(spec.cpus * 1e9),
+            "RestartPolicy": {"Name": "no"},
+        }
+
+        # Port bindings: auto-assign host port
+        if spec.ports:
+            host_cfg["PortBindings"] = {
+                p: [{"HostPort": ""}] for p in spec.ports
+            }
+
+        if spec.volumes:
+            host_cfg["Binds"] = [
+                f"{host}:{container}" for host, container in spec.volumes.items()
+            ]
+
+        if STRICT_LOCAL:
+            host_cfg["MemorySwap"] = spec.memory_mb * 1024 * 1024
+
+        cfg["HostConfig"] = host_cfg
+        return cfg
+
+    async def _wait_running(
+        self,
+        session_id: str,
+        client: httpx.AsyncClient,
+        timeout: float = 30.0,
+    ) -> None:
+        """Poll container until running or timeout."""
+        cname = self._container_name(session_id)
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                data = await self._api("GET", f"/containers/{cname}/json", client)
+            except Exception:
+                await asyncio.sleep(1.0)
+                continue
+            if "message" in data and "No such container" in str(data.get("message", "")):
+                raise ComponentBootError(f"session container does not exist")
+            if data.get("State", {}).get("Running"):
+                return
+            await asyncio.sleep(1.0)
+        raise ComponentBootError(f"session container did not start within {timeout}s")
+
+    async def ensure_running(self, session_id: str) -> bool:
+        """Ensure the session container is running. Start it if stopped.
+        Returns True if the container is now running, False if it doesn't exist."""
+        cname = self._container_name(session_id)
+        async with self._client() as client:
+            try:
+                data = await self._api("GET", f"/containers/{cname}/json", client)
+            except Exception:
+                return False
+            if "message" in data and "No such container" in str(data.get("message", "")):
+                return False
+            if data.get("State", {}).get("Running"):
+                return True
+            # Container exists but stopped — start it
+            logger.info("Starting stopped container %s", session_id[:8])
+            try:
+                container_id = data.get("Id", cname)
+                await self._api("POST", f"/containers/{container_id}/start", client)
+                await self._wait_running(session_id, client)
+                # Wait for services to come back up
+                try:
+                    await self._wait_for_service(session_id, "postgres", client, timeout=30.0)
+                except ComponentBootError:
+                    pass
+                try:
+                    await self._wait_for_service(session_id, "app", client, timeout=20.0)
+                except ComponentBootError:
+                    pass
+                return True
+            except Exception as e:
+                logger.warning("Failed to start container %s: %s", session_id[:8], e)
+                return False
+
+    async def _wait_for_service(
+        self,
+        session_id: str,
+        service: str,
+        client: httpx.AsyncClient,
+        timeout: float = 30.0,
+    ) -> None:
+        """Wait for a supervisor service to be RUNNING via supervisorctl status."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                handle = await self.exec_in_component(
+                    session_id, "session", ["supervisorctl", "status", service], tty=False
+                )
+                chunks = []
+                while True:
+                    try:
+                        chunk = await asyncio.wait_for(handle.recv(), timeout=3.0)
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                    except asyncio.TimeoutError:
+                        break
+                await handle.close()
+                output = b"".join(chunks).decode(errors="replace")
+                if "RUNNING" in output:
+                    return
+            except Exception:
+                pass
+            await asyncio.sleep(1.0)
+        raise ComponentBootError(f"service '{service}' did not become RUNNING within {timeout}s")
+
+    def _force_remove_container(self, cname: str) -> None:
+        """Force-remove a container synchronously at startup."""
+        import subprocess
+        subprocess.run(
+            ["docker", "rm", "-f", cname],
+            capture_output=True, text=True,
+        )
+
+    # ------------------------------------------------------------------
+    # SessionBackend implementation
+    # ------------------------------------------------------------------
+
+    async def create_session(
+        self,
+        session_id: str,
+        components: list[ComponentSpec],
+    ) -> None:
+        """Create ONE supervisord container for the session.
+
+        The first component's spec defines the image and merged env.
+        All services (postgres, app, optional redis) run inside via supervisord.
+        """
+        if not components:
+            raise ComponentBootError("no components provided")
+
+        # Merge all component env and ports into a session-level spec
+        merged_env: dict[str, str] = {}
+        merged_ports: dict[str, Optional[int]] = {}
+        session_spec = components[0]  # primary spec (image, memory, etc.)
+
+        for spec in components:
+            merged_env.update(spec.env)
+            merged_ports.update(spec.ports)
+
+        session_spec.env = merged_env
+        session_spec.ports = merged_ports
+        session_spec.name = "session"
+        session_spec.hostname = session_id[:12]
+
+        async with self._client() as client:
+            await self._pull_image(session_spec.image, client)
+            container_id = await self._create_container(session_id, session_spec, client)
+            await self._api("POST", f"/containers/{container_id}/start", client)
+            await self._wait_running(session_id, client)
+
+            # Wait for postgres and app to be healthy
+            try:
+                await self._wait_for_service(session_id, "postgres", client, timeout=45.0)
+            except ComponentBootError:
+                logger.warning("postgres service start timeout (non-fatal, may be init)")
+            try:
+                await self._wait_for_service(session_id, "app", client, timeout=30.0)
+            except ComponentBootError:
+                logger.warning("app service start timeout (non-fatal)")
+
+            logger.info("Session container %s running (id=%s)", session_id[:8], container_id[:12])
+
+    async def destroy_session(self, session_id: str) -> None:
+        """Stop + remove the single session container."""
+        cname = self._container_name(session_id)
+        async with self._client() as client:
+            try:
+                await client.request(
+                    "DELETE", f"{self._api_base}/containers/{cname}?force=true"
+                )
+            except Exception:
+                pass
+        logger.info("Destroyed session %s", session_id)
+
+    async def destroy_all_sessions(self) -> None:
+        """Destroy all sc_ containers from previous runs. Idempotent."""
+        async with self._client() as client:
+            try:
+                containers = await self._api(
+                    "GET",
+                    "/containers/json?all=true&filters="
+                    + json.dumps({"name": ["sc_"]}),
+                    client,
+                )
+                for c in (containers if isinstance(containers, list) else []):
+                    cid = c.get("Id", "")
+                    if cid:
+                        try:
+                            await client.request(
+                                "DELETE",
+                                f"{self._api_base}/containers/{cid}?force=true",
+                            )
+                        except Exception:
+                            pass
+                if isinstance(containers, list) and containers:
+                    logger.info(
+                        "Destroyed %d orphan container(s) from previous run",
+                        len(containers),
+                    )
+            except Exception as e:
+                logger.debug("Cleanup error (non-fatal): %s", e)
+
+    async def add_component(self, session_id: str, spec: ComponentSpec) -> None:
+        """Add a service to the session container via supervisorctl.
+
+        The spec's env vars are written to /etc/supervisor/conf.d/app_env.conf,
+        the redis program config is placed in the include dir, and
+        supervisorctl update loads the new config and starts the service.
+        """
+        service = spec.name
+        cname = self._container_name(session_id)
+
+        # If the service is redis, enable it by placing its config and starting it
+        if service == "redis":
+            await self._exec_cmd(session_id, [
+                "sh", "-c",
+                """cat > /etc/supervisor/conf.d/redis.conf << 'EOF'
+[program:redis]
+command=redis-server /etc/redis/redis.conf
+user=root
+autostart=true
+autorestart=true
+priority=20
+startretries=3
+stopasgroup=true
+killasgroup=true
+stdout_logfile=/var/log/supervisor/redis.log
+stderr_logfile=/var/log/supervisor/redis.log
+EOF"""
+            ])
+            await self._exec_cmd(session_id, ["supervisorctl", "update"])
+            await self._exec_cmd(session_id, ["supervisorctl", "start", "redis"])
+
+        # Dynamic env vars (redis URL, etc.) are handled by inject_env,
+        # called from session_manager.add_component — no need to duplicate here.
+        logger.info("Added service %s to session %s", service, session_id[:8])
+
+    async def remove_component(self, session_id: str, component: str) -> None:
+        """Stop a service inside the session container."""
+        service = component
+        try:
+            await self._exec_cmd(session_id, ["supervisorctl", "stop", service])
+            await self._exec_cmd(session_id, [
+                "sh", "-c", f"rm -f /etc/supervisor/conf.d/{service}.conf"
+            ])
+            await self._exec_cmd(session_id, ["supervisorctl", "update"])
+        except ComponentNotFoundError:
+            pass  # container gone, nothing to do
+        except Exception as e:
+            logger.debug("Remove service %s: %s (may already be gone)", service, e)
+
+        logger.info("Removed service %s from session %s", service, session_id[:8])
+
+    async def replace_component(
+        self,
+        session_id: str,
+        component: str,
+        spec: ComponentSpec,
+    ) -> None:
+        """Replace a service — update env and restart it."""
+        if spec.env:
+            env_block = ",\n    ".join(f'{k}="{v}"' for k, v in spec.env.items())
+            await self._exec_cmd(session_id, [
+                "sh", "-c",
+                "sed -i '/^environment=/c\\environment={}\\n' /etc/supervisor/conf.d/app.conf".format(env_block)
+            ])
+        if component in ("app", "postgres", "redis"):
+            await self._exec_cmd(session_id, ["supervisorctl", "restart", component])
+        logger.info("Replaced service %s in session %s", component, session_id[:8])
+
+    async def get_health(self, session_id: str) -> SessionHealth:
+        """Check session container state and supervisor services."""
+        cname = self._container_name(session_id)
+        components: list[ComponentHealth] = []
+        container_running = False
+
+        async with self._client() as client:
+            # Check container state
+            try:
+                data = await self._api("GET", f"/containers/{cname}/json", client)
+                container_running = data.get("State", {}).get("Running", False)
+            except Exception:
+                container_running = False
+
+        if not container_running:
+            return SessionHealth(
+                session_id=session_id,
+                components=[ComponentHealth(component="session", status="stopped", healthy=False)],
+                network_ready=False,
+            )
+
+        # Run supervisorctl status to check all services
+        status_out = await self._exec_cmd(
+            session_id, ["supervisorctl", "status"], tty=False
+        )
+
+        parsed: list[ComponentHealth] = []
+        for line in status_out.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) >= 2:
+                name = parts[0].rstrip(":")
+                state = parts[1]
+                healthy = state == "RUNNING"
+                status = "running" if healthy else ("unhealthy" if state in ("FATAL", "BACKOFF", "STOPPED") else "starting")
+                parsed.append(ComponentHealth(component=name, status=status, healthy=healthy))
+
+        if not parsed:
+            parsed.append(ComponentHealth(component="container", status="running", healthy=True))
+
+        return SessionHealth(
+            session_id=session_id,
+            components=parsed,
+            network_ready=True,
+        )
+
+    async def exec_in_component(
+        self,
+        session_id: str,
+        component: str,
+        cmd: list[str],
+        tty: bool = True,
+    ) -> ExecHandle:
+        """Create an interactive exec session inside the container.
+
+        `component` is accepted for API backward compat but all exec goes
+        into the single session container.
+        """
+        cname = self._container_name(session_id)
+
+        async with self._client() as client:
+            data = await self._api(
+                "POST",
+                f"/containers/{cname}/exec",
+                client,
+                json={
+                    "Cmd": cmd,
+                    "AttachStdin": True,
+                    "AttachStdout": True,
+                    "AttachStderr": True,
+                    "Tty": tty,
+                },
+            )
+            exec_id = data.get("Id")
+            if not exec_id:
+                raise ExecError(f"Failed to create exec in {session_id[:8]}: {json.dumps(data)[:200]}")
+
+        reader, writer = await self._hijacked_request(
+            "POST",
+            f"/exec/{exec_id}/start",
+            body={"Detach": False, "Tty": tty},
+        )
+
+        if tty:
+            return TtyExecHandle(reader, writer)
+        else:
+            sock = ExecSocket(reader, writer)
+            return DockerExecHandle(sock)
+
+    async def stream_logs(
+        self,
+        session_id: str,
+        component: str,
+        since: Optional[str] = None,
+    ) -> AsyncIterator[bytes]:
+        """Stream container logs via hijacked connection."""
+        cname = self._container_name(session_id)
+        params = "follow=true&stdout=true&stderr=true"
+        if since:
+            params += f"&since={since}"
+
+        reader, writer = await self._hijacked_request(
+            "GET", f"/containers/{cname}/logs?{params}"
+        )
+
+        multiplex = MultiplexReader(reader)
+        try:
+            async for stream_type, payload in multiplex.read_until_close():
+                if stream_type in (1, 2):
+                    yield payload
+        finally:
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+    async def inject_env(
+        self,
+        session_id: str,
+        component: str,
+        env_additions: dict[str, str],
+        env_removals: Optional[list[str]] = None,
+    ) -> None:
+        """Inject env vars into /etc/app_env (sourced by app on start) then restart."""
+        await self._exec_cmd(session_id, [
+            "python3", "-c", f"""
+import json, re
+
+env_file = '/etc/app_env'
+additions = {json.dumps(env_additions)}
+removals = {json.dumps(env_removals or [])}
+
+# Read current env file
+lines = []
+try:
+    with open(env_file) as f:
+        lines = f.readlines()
+except FileNotFoundError:
+    pass
+
+# Parse existing exports
+current = {{}}
+for line in lines:
+    m = re.match(r'^export ([A-Z_][A-Z0-9_]*)=(.*)', line.rstrip())
+    if m:
+        current[m.group(1)] = m.group(2).strip('"')
+
+# Apply removals and additions
+for k in removals:
+    current.pop(k, None)
+current.update(additions)
+
+# Write back
+with open(env_file, 'w') as f:
+    for k, v in current.items():
+        f.write(f'export {{k}}="{{v}}"\\n')
+
+print('Updated /etc/app_env:', list(additions.keys()))
+"""
+        ])
+
+        try:
+            await self._exec_cmd(session_id, ["supervisorctl", "restart", component])
+        except ComponentNotFoundError:
+            await self._exec_cmd(session_id, ["supervisorctl", "restart", "app"])
+
+    async def get_container_port(
+        self,
+        session_id: str,
+        component: str,
+        internal_port: int,
+    ) -> Optional[int]:
+        """Return host-mapped port for the session container's internal port."""
+        cname = self._container_name(session_id)
+        async with self._client() as client:
+            try:
+                data = await self._api("GET", f"/containers/{cname}/json", client)
+                ports = data.get("NetworkSettings", {}).get("Ports", {})
+                key = f"{internal_port}/tcp"
+                bindings = ports.get(key)
+                if bindings and isinstance(bindings, list) and len(bindings) > 0:
+                    hp = bindings[0].get("HostPort")
+                    if hp:
+                        return int(hp)
+            except Exception:
+                pass
+        return None
+
+    # ------------------------------------------------------------------
+    # Container creation (internal)
+    # ------------------------------------------------------------------
+
+    async def _create_container(
+        self,
+        session_id: str,
+        spec: ComponentSpec,
+        client: httpx.AsyncClient,
+    ) -> str:
+        """Create the session container. Handles name conflicts."""
+        cfg = self._spec_to_container_config(spec)
+        cname = self._container_name(session_id)
+
+        for attempt in range(2):
+            try:
+                data = await self._api(
+                    "POST",
+                    "/containers/create",
+                    client,
+                    json={**cfg, "Hostname": session_id[:12]},
+                    params={"name": cname},
+                )
+                container_id = data.get("Id")
+                if not container_id:
+                    raise ComponentBootError("Failed to create session container")
+                return container_id
+            except QuotaExceededError:
+                if attempt == 0:
+                    logger.warning("Container %s name conflict, force-removing and retrying", cname)
+                    self._force_remove_container(cname)
+                    await asyncio.sleep(0.5)
+                else:
+                    raise
+
+        raise ComponentBootError(f"Failed to create session container {cname} after retry")
