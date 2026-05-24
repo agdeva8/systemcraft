@@ -9,18 +9,19 @@ import { C } from '../theme'
 import { SessionCtx } from '../components/Session'
 import LogsPane from './LogsPanel'
 
+
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8001'
 const WS_BASE = API_BASE.replace(/^http/, 'ws')
 
 const ALL_TABS = [
   { id: 'postgres', label: 'postgres' },
   { id: 'redis',    label: 'redis' },
+
   { id: 'app',      label: 'app shell' },
   { id: 'logs',     label: 'app logs' },
 ]
 
 function getAvailableTabs(sessionState, runningComponents = []) {
-  // Show redis tab if the session state includes it OR redis is actively running
   if (runningComponents.includes('redis') || runningComponents.includes('redis:booting')) {
     return ALL_TABS
   }
@@ -61,6 +62,12 @@ function useTerminalWs(sessionId, service, containerRef, active) {
     }
 
     ws.onmessage = (e) => {
+      if (typeof e.data === 'string') {
+        try {
+          const msg = JSON.parse(e.data)
+          if (msg.type === 'ping') return
+        } catch {}
+      }
       const data = e.data instanceof ArrayBuffer ? new Uint8Array(e.data) : e.data
       term.write(data)
     }
@@ -71,10 +78,13 @@ function useTerminalWs(sessionId, service, containerRef, active) {
         term.writeln('\x1b[31m--- session ended ---\x1b[0m')
         return
       }
-      if (retriesRef.current < 20) {
+      if (retriesRef.current < 30) {
         retriesRef.current++
+        const base = Math.min(1000 * Math.pow(2, retriesRef.current - 1), 30000)
+        const jitter = Math.random() * 1000
+        const delay = base + jitter
         if (retriesRef.current === 1) term.writeln('\x1b[90m--- reconnecting… ---\x1b[0m')
-        retryRef.current = setTimeout(connectWs, 2000)
+        retryRef.current = setTimeout(connectWs, delay)
       } else {
         term.writeln('\x1b[31m--- connection lost ---\x1b[0m')
       }
@@ -89,6 +99,7 @@ function useTerminalWs(sessionId, service, containerRef, active) {
 
     const term = new Terminal({
       cursorBlink: true,
+      cursorStyle: 'bar',
       fontSize: 13,
       fontFamily: '"JetBrains Mono", monospace',
       theme: {
@@ -112,7 +123,6 @@ function useTerminalWs(sessionId, service, containerRef, active) {
     const fit = new FitAddon()
     term.loadAddon(fit)
     term.open(containerRef.current)
-    fit.fit()
 
     termRef.current = term
     fitRef.current = fit
@@ -124,21 +134,33 @@ function useTerminalWs(sessionId, service, containerRef, active) {
       }
     })
 
-    term.focus()
+    // Focus the xterm textarea whenever the container receives focus
+    containerRef.current.addEventListener('focus', () => term.focus(), true)
+
     connectWs()
   }, [sessionId, service, containerRef, connectWs])
 
+  // Initialize terminal when tab becomes active.
+  // Double rAF ensures the container has real dimensions after display:none → block
+  // before xterm.fit() measures and sizes the terminal.
+  // A setTimeout fallback catches cases where rAF focus() is blocked by the browser.
   useEffect(() => {
-    if (active) {
-      const timer = setTimeout(() => {
-        attach()
-        fitRef.current?.fit()
+    if (!active) return
+    const raf = requestAnimationFrame(() => {
+      attach()
+      requestAnimationFrame(() => {
+        try { fitRef.current?.fit() } catch {}
         termRef.current?.focus()
-      }, 50)
-      return () => clearTimeout(timer)
-    }
+        // Fallback: some browsers ignore focus() in rAF without user gesture
+        setTimeout(() => {
+          try { termRef.current?.focus() } catch {}
+        }, 150)
+      })
+    })
+    return () => cancelAnimationFrame(raf)
   }, [active, attach])
 
+  // Refit on container resize
   useEffect(() => {
     if (!active || !fitRef.current) return
     const ro = new ResizeObserver(() => {
@@ -163,16 +185,23 @@ function useTerminalWs(sessionId, service, containerRef, active) {
 
 function TerminalTab({ sessionId, service, active }) {
   const containerRef = useRef(null)
-  const { termRef, wsRef } = useTerminalWs(sessionId, service, containerRef, active)
+  const { termRef } = useTerminalWs(sessionId, service, containerRef, active)
 
   return (
     <Box
       ref={containerRef}
-      onClick={() => termRef.current?.focus()}
+      tabIndex={-1}
+      onMouseDown={() => {
+        // Capture focus on mousedown so the terminal textarea gets it
+        // before any other element can steal it
+        setTimeout(() => termRef.current?.focus(), 0)
+      }}
       sx={{
-        height: '100%',
-        width: '100%',
+        position: 'absolute',
+        inset: 0,
         display: active ? 'block' : 'none',
+        outline: 'none',
+        '&:focus': { outline: 'none' },
         '& .xterm': { height: '100%', padding: '4px 8px' },
         '& .xterm-viewport': { overflow: 'hidden !important' },
       }}
@@ -180,14 +209,19 @@ function TerminalTab({ sessionId, service, active }) {
   )
 }
 
+
 export default function TerminalPanel() {
   const { sessionId, currentState, runningComponents } = useContext(SessionCtx)
   const tabs = getAvailableTabs(currentState, runningComponents)
   const [activeTab, setActiveTab] = useState('postgres')
   const tabsScrollRef = useRef(null)
 
-  const validTab = tabs.find(t => t.id === activeTab) ? activeTab : tabs[0]?.id
-  if (validTab !== activeTab) setActiveTab(validTab)
+  // Reset activeTab when the available tab disappears (e.g. redis tab removed)
+  useEffect(() => {
+    if (!tabs.find(t => t.id === activeTab)) {
+      setActiveTab(tabs[0]?.id || 'postgres')
+    }
+  }, [tabs, activeTab])
 
   const scrollTabs = (dir) => {
     if (tabsScrollRef.current) tabsScrollRef.current.scrollLeft += dir * 100
@@ -244,7 +278,7 @@ export default function TerminalPanel() {
       <Box sx={{ flex: 1, minHeight: 0, position: 'relative' }}>
         {tabs.map(t =>
           TERMINAL_SERVICES.has(t.id) ? (
-            <TerminalTab key={t.id} sessionId={sessionId} service={t.id} active={activeTab === t.id} />
+            <TerminalTab key={`${sessionId}-${t.id}`} sessionId={sessionId} service={t.id} active={activeTab === t.id} />
           ) : t.id === 'logs' ? (
             <Box key={t.id} sx={{ height: '100%', display: activeTab === t.id ? 'block' : 'none' }}>
               <LogsPane sessionId={sessionId} />

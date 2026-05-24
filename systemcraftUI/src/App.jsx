@@ -5,7 +5,7 @@ import { C } from './theme'
 import Landing from './components/Landing'
 import Session from './components/Session'
 import Scorecard from './components/Scorecard'
-import { fetchCatalog, createSession, destroySession, findSessionByConcept } from './lib/api'
+import { fetchCatalog, createSession, destroySession } from './lib/api'
 import { SHELVES, SCENARIOS, TECHNOLOGIES, ALL_CONCEPTS } from './data'
 
 const STATIC_CATALOG = { shelves: SHELVES, scenarios: SCENARIOS, technologies: TECHNOLOGIES, all_concepts: ALL_CONCEPTS }
@@ -118,68 +118,33 @@ function ConceptRoute({ catalog }) {
   const navigate = useNavigate()
   const [view, setView] = useState(null)
   const [error, setError] = useState(null)
-  const [resuming, setResuming] = useState(false)
   const creatingRef = useRef(false)
   const userTag = useRef(getUserTag()).current
 
   useEffect(() => {
+    console.log('ConceptRoute useEffect', { catalog: !!catalog, slug, creating: creatingRef.current, concepts: catalog?.all_concepts?.length })
     if (!catalog || creatingRef.current) return
     const concept = catalog.all_concepts?.find(c => c.slug === slug)
-    if (!concept) { setError(`Unknown concept: ${slug}`); return }
+    if (!concept) { console.error(`Unknown concept: ${slug}`); setError(`Unknown concept: ${slug}`); return }
     creatingRef.current = true
+    console.log('ConceptRoute booting', { scenario: concept.scenario, state: concept.state, slug: concept.slug })
 
-    async function boot() {
-      // 1. Check localStorage for existing session_id for this concept
-      const cachedSessionId = getConceptSession(slug)
-
-      // 2. If found, check if it's still alive on the backend
-      if (cachedSessionId) {
-        try {
-          const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/session/${cachedSessionId}`)
-          if (res.ok) {
-            const info = await res.json()
-            setView({ ...concept, session_id: cachedSessionId, saved_id: info.saved_id || null })
-            return
-          }
-          // Session is dead — clear stale localStorage mapping
-          console.log(`Session ${cachedSessionId.slice(0,8)} is dead, will create new`)
-          setConceptSession(slug, null)
-        } catch {
-          setConceptSession(slug, null)
-        }
-      }
-
-      // 3. Also try backend saved sessions
-      setResuming(true)
-      try {
-        const found = await findSessionByConcept(userTag, slug)
-        if (found && found.alive) {
-          const sid = found.saved.session_id
-          setConceptSession(slug, sid)
-          console.log(`Resumed saved session ${sid.slice(0,8)} for concept "${slug}"`)
-          setView({ ...concept, session_id: sid, saved_id: found.saved.saved_id })
-          setResuming(false)
-          return
-        }
-      } catch {}
-
-      // 4. No existing session — create new one
-      setResuming(false)
-      console.log(`Creating new session for concept "${slug}"`)
-      createSession({
-        scenario: concept.scenario,
-        boot_state: concept.state,
-        concept_target: concept.slug,
-        user_tag: userTag,
+    createSession({
+      scenario: concept.scenario,
+      boot_state: concept.state,
+      concept_target: concept.slug,
+      user_tag: userTag,
+    })
+      .then(s => {
+        console.log('Session created', s.session_id)
+        setConceptSession(slug, s.session_id)
+        setView({ ...concept, session_id: s.session_id, saved_id: s.saved_id || null })
       })
-        .then(s => {
-          setConceptSession(slug, s.session_id)
-          setView({ ...concept, session_id: s.session_id, saved_id: s.saved_id || null })
-        })
-        .catch(() => { setView({ ...concept, session_id: null }); creatingRef.current = false })
-    }
-
-    boot()
+      .catch(err => {
+        console.error('Session create failed', err)
+        setView({ ...concept, session_id: null })
+        creatingRef.current = false
+      })
   }, [slug, catalog, userTag])
 
   const handleBack = useCallback(() => {
@@ -187,7 +152,7 @@ function ConceptRoute({ catalog }) {
     navigate('/')
   }, [view, navigate])
 
-  if (!catalog || !view) return resuming ? <LoadingScreen /> : <LoadingScreen />
+  if (!catalog || !view) return <LoadingScreen />
   if (error) return (
     <Box sx={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center', bgcolor: C.bg0 }}>
       <Box sx={{ fontFamily: '"JetBrains Mono", monospace', fontSize: '0.8125rem', color: C.crit }}>{error}</Box>
@@ -212,23 +177,6 @@ function ScenarioRoute({ catalog }) {
     creatingRef.current = true
 
     async function boot() {
-      // Check localStorage first for existing session for this scenario
-      const cachedSessionId = getConceptSession(scenario.target)
-      if (cachedSessionId) {
-        try {
-          const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/session/${cachedSessionId}`)
-          if (res.ok) {
-            const concept = catalog.all_concepts?.find(c => c.slug === scenario.target)
-            const launchConcept = concept ?? { slug: scenario.target, scenario: id, state: 'state0_baseline', title: scenario.name }
-            setView({ ...launchConcept, session_id: cachedSessionId })
-            return
-          }
-          setConceptSession(scenario.target, null)
-        } catch {
-          setConceptSession(scenario.target, null)
-        }
-      }
-
       const concept = catalog.all_concepts?.find(c => c.slug === scenario.target)
       const launchConcept = concept ?? { slug: scenario.target, scenario: id, state: 'state0_baseline', title: scenario.name }
       createSession({
