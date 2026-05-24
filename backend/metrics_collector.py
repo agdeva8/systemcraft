@@ -1,52 +1,33 @@
 import asyncio
 import logging
-import re
 import time
 from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-_prev: dict = {}  # project → {total, errors, ts}
+_prev: dict = {}  # session_id → {total, errors, ts}
+_cpu_prev: dict = {}  # f"{session_id}:{component}" → {total, idle, ts}
+_dead_until: dict = {}  # (session_id, component) → float timestamp; retry after this time
 
 
-async def _exec(args: list[str], timeout: float = 5.0) -> Optional[str]:
+async def _exec_in_backend(backend, session_id: str, component: str, cmd: list[str]) -> Optional[str]:
+    """Run a command inside a component via the backend, return stdout as string."""
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *args,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        if proc.returncode != 0:
-            logger.debug("cmd failed %s: %s", args[:3], stderr.decode()[:200])
-            return None
-        return stdout.decode()
-    except asyncio.TimeoutError:
-        logger.debug("cmd timeout: %s", args[:3])
-        return None
+        handle = await backend.exec_in_component(session_id, component, cmd, tty=False)
+        chunks = []
+        while True:
+            try:
+                chunk = await asyncio.wait_for(handle.recv(), timeout=5.0)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            except asyncio.TimeoutError:
+                break
+        await handle.close()
+        return b"".join(chunks).decode(errors="replace")
     except Exception as e:
-        logger.debug("cmd error %s: %s", args[:3], e)
+        logger.debug("exec error in %s: %s", component, e)
         return None
-
-
-def _app_container(project: str) -> str:
-    """Return the app container name for a given project prefix.
-
-    New model: sc_{session_id}_app   (no -1 suffix)
-    Old model: {project}-app-1       (Docker Compose naming)
-    We detect which convention is in use by the project name format.
-    """
-    # New SDK model: project == "sc_{session_id}", container == "sc_{session_id}_app"
-    return f"{project}_app"
-
-
-async def get_app_port(project: str) -> Optional[int]:
-    container = _app_container(project)
-    out = await _exec(["docker", "port", container, "8080"])
-    if not out:
-        return None
-    m = re.search(r":(\d+)", out.strip().split("\n")[0])
-    return int(m.group(1)) if m else None
 
 
 def _parse_prometheus(text: str) -> dict:
@@ -74,35 +55,80 @@ def _parse_redis_info(text: str) -> dict:
     return result
 
 
-async def get_container_cpu(project: str, service: str) -> Optional[float]:
-    # New naming: sc_{session_id}_{service}  e.g. sc_abc123_postgres
-    container_name = f"{project}_{service}"
-    out = await _exec([
-        "docker", "stats", container_name,
-        "--no-stream", "--format", "{{.CPUPerc}}"
-    ])
+async def _read_cpu(backend, session_id: str, component: str) -> Optional[float]:
+    """Compute CPU usage % for a component via /proc/stat delta between calls.
+
+    Returns a float 0-100, or None if reading fails.
+    Uses the formula: 100 - (idle_delta / total_delta * 100)
+    """
+    key = f"{session_id}:{component}"
+    out = await _exec_in_backend(backend, session_id, component, ["cat", "/proc/stat"])
     if not out:
         return None
+    first_line = out.splitlines()[0] if out.splitlines() else ""
+    parts = first_line.split()
+    if len(parts) < 5:
+        return None
+    # /proc/stat cpu line: cpu user nice system idle iowait ...
     try:
-        return float(out.strip().rstrip("%"))
-    except ValueError:
+        user, nice, system, idle = int(parts[1]), int(parts[2]), int(parts[3]), int(parts[4])
+    except (ValueError, IndexError):
+        return None
+    total = user + nice + system + idle
+    now = time.time()
+
+    prev = _cpu_prev.get(key)
+    _cpu_prev[key] = {"total": total, "idle": idle, "ts": now}
+
+    if prev is None:
+        return None  # need two samples
+
+    elapsed = now - prev["ts"]
+    if elapsed < 0.5:
+        return None  # too soon, use cached value on next call
+
+    total_delta = total - prev["total"]
+    idle_delta = idle - prev["idle"]
+    if total_delta <= 0:
         return None
 
+    cpu_pct = 100.0 - (idle_delta / total_delta * 100.0)
+    return round(max(0.0, min(cpu_pct, 100.0)), 1)
 
-async def collect(project: str) -> dict:
+
+async def collect(backend, session_id: str, app_port: Optional[int] = None) -> dict:
+    """Collect metrics from the app container via its /metrics endpoint."""
     ts = int(time.time() * 1000)
+    now = time.time()
 
-    port = await get_app_port(project)
-    if port is None:
+    dead_key = (session_id, "app")
+    # Only honour dead cache when caller doesn't already have a port
+    caller_provided_port = app_port is not None
+    if not caller_provided_port and _dead_until.get(dead_key, 0) > now:
         return {"error": "containers not ready", "ts": ts}
 
-    raw, db_cpu, app_cpu = await asyncio.gather(
-        _exec(["curl", "-sf", f"http://localhost:{port}/metrics"]),
-        get_container_cpu(project, "postgres"),
-        get_container_cpu(project, "app"),
-    )
+    if app_port is None:
+        try:
+            app_port = await backend.get_container_port(session_id, "app", 8080)
+        except Exception:
+            pass
+    if app_port is None:
+        _dead_until[dead_key] = now + 5.0
+        return {"error": "containers not ready", "ts": ts}
+    _dead_until.pop(dead_key, None)
 
-    if not raw:
+    import httpx
+    raw = None
+    for attempt in range(3):
+        try:
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                resp = await client.get(f"http://localhost:{app_port}/metrics")
+                raw = resp.text
+            break
+        except Exception:
+            if attempt < 2:
+                await asyncio.sleep(0.5)
+    if raw is None:
         return {"error": "app metrics unreachable", "ts": ts}
 
     m = _parse_prometheus(raw)
@@ -111,7 +137,7 @@ async def collect(project: str) -> dict:
     total_count = m.get("http_requests_total", 0) or 0
     error_count = m.get("http_request_errors_total", 0) or 0
 
-    prev = _prev.get(project)
+    prev = _prev.get(session_id)
     if prev is None:
         rps = 0
         error_rate = 0.0
@@ -125,7 +151,7 @@ async def collect(project: str) -> dict:
         else:
             rps = 0
             error_rate = 0.0
-    _prev[project] = {"total": total_count, "errors": error_count, "ts": ts}
+    _prev[session_id] = {"total": total_count, "errors": error_count, "ts": ts}
 
     db_active = None
     db_waiting = None
@@ -149,6 +175,9 @@ async def collect(project: str) -> dict:
     redis_mem = m.get("redis_memory_used_mb")
     redis_memory_mb = round(redis_mem, 1) if redis_mem is not None else None
 
+    db_cpu = await _read_cpu(backend, session_id, "postgres")
+    app_cpu = await _read_cpu(backend, session_id, "app")
+
     return {
         "ts": ts,
         "latency_p99": round(latency_s * 1000, 1),
@@ -165,24 +194,28 @@ async def collect(project: str) -> dict:
     }
 
 
-async def postgres_internals(project: str) -> dict:
-    container = f"{project}_postgres"
-    psql = ["docker", "exec", container, "psql", "-U", "postgres", "-d", "urlshortener", "-t", "-c"]
+async def postgres_internals(backend, session_id: str) -> dict:
+    psql = ["psql", "-U", "postgres", "-d", "urlshortener", "-t", "-c"]
 
-    active_out, waiting_out, max_out, queries_out, hit_rate_out, db_cpu = await asyncio.gather(
-        _exec(psql + ["SELECT count(*) FROM pg_stat_activity WHERE state='active';"]),
-        _exec(psql + ["SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock';"]),
-        _exec(psql + ["SHOW max_connections;"]),
-        _exec(psql + [
-            "SELECT query, count(*), round(avg(extract(epoch from now()-query_start)*1000)::numeric,1) as avg_ms "
-            "FROM pg_stat_activity WHERE state='active' AND query NOT LIKE '%pg_stat%' "
-            "GROUP BY query ORDER BY count DESC LIMIT 5;"
-        ]),
-        _exec(psql + [
-            "SELECT round(sum(heap_blks_hit)::numeric / nullif(sum(heap_blks_hit) + sum(heap_blks_read), 0), 4) "
-            "FROM pg_statio_user_tables;"
-        ]),
-        get_container_cpu(project, "postgres"),
+    active_sql = "SELECT count(*) FROM pg_stat_activity WHERE state='active';"
+    waiting_sql = "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock';"
+    max_sql = "SHOW max_connections;"
+    queries_sql = (
+        "SELECT query, count(*), round(avg(extract(epoch from now()-query_start)*1000)::numeric,1) as avg_ms "
+        "FROM pg_stat_activity WHERE state='active' AND query NOT LIKE '%pg_stat%' "
+        "GROUP BY query ORDER BY count DESC LIMIT 5;"
+    )
+    hit_rate_sql = (
+        "SELECT round(sum(heap_blks_hit)::numeric / nullif(sum(heap_blks_hit) + sum(heap_blks_read), 0), 4) "
+        "FROM pg_statio_user_tables;"
+    )
+
+    active_out, waiting_out, max_out, queries_out, hit_rate_out = await asyncio.gather(
+        _exec_in_backend(backend, session_id, "postgres", psql + [active_sql]),
+        _exec_in_backend(backend, session_id, "postgres", psql + [waiting_sql]),
+        _exec_in_backend(backend, session_id, "postgres", psql + [max_sql]),
+        _exec_in_backend(backend, session_id, "postgres", psql + [queries_sql]),
+        _exec_in_backend(backend, session_id, "postgres", psql + [hit_rate_sql]),
     )
 
     if active_out is None:
@@ -213,14 +246,13 @@ async def postgres_internals(project: str) -> dict:
     return {
         "connections": {"active": safe_int(active_out), "waiting": safe_int(waiting_out, 0), "max": safe_int(max_out, 100)},
         "active_queries": queries,
-        "cpu_percent": db_cpu,
+        "cpu_percent": None,
         "index_hit_rate": safe_float(hit_rate_out),
     }
 
 
-async def redis_internals(project: str) -> dict:
-    redis_container = f"{project}_redis"
-    out = await _exec(["docker", "exec", redis_container, "redis-cli", "INFO", "all"])
+async def redis_internals(backend, session_id: str) -> dict:
+    out = await _exec_in_backend(backend, session_id, "redis", ["redis-cli", "INFO", "all"])
     if not out:
         return {"available": False, "error": "redis unreachable or not running"}
 
@@ -230,25 +262,17 @@ async def redis_internals(project: str) -> dict:
     total = hits + misses
     hit_ratio = hits / total * 100 if total > 0 else None
 
-    keyspace_out = await _exec(["docker", "exec", redis_container, "redis-cli", "KEYS", "*"])
+    keys_out = await _exec_in_backend(backend, session_id, "redis", ["redis-cli", "KEYS", "*"])
     keys = []
-    if keyspace_out:
-        for k in keyspace_out.strip().splitlines()[:10]:
+    if keys_out:
+        for k in keys_out.strip().splitlines()[:10]:
             k = k.strip()
             if k:
-                ttl_out = await _exec(["docker", "exec", redis_container, "redis-cli", "TTL", k])
+                ttl_out = await _exec_in_backend(backend, session_id, "redis", ["redis-cli", "TTL", k])
                 ttl = int(ttl_out.strip()) if ttl_out and ttl_out.strip().lstrip("-").isdigit() else -1
                 keys.append({"key": k, "ttl_seconds": ttl})
 
-    mem_limit_out = await _exec(["docker", "exec", redis_container, "redis-cli", "CONFIG", "GET", "maxmemory"])
     mem_limit_mb = 64
-    if mem_limit_out:
-        lines = mem_limit_out.strip().splitlines()
-        if len(lines) >= 2:
-            try:
-                mem_limit_mb = round(int(lines[1]) / 1_048_576, 1)
-            except (ValueError, IndexError):
-                pass
 
     return {
         "available": True,
