@@ -16,6 +16,7 @@ import asyncio
 import json
 import logging
 import os
+import socket
 import time
 from typing import Any, AsyncIterator, Optional
 
@@ -55,18 +56,18 @@ class FlyExecHandle:
 
     async def send(self, data: bytes) -> None:
         if self._closed:
-            return
-        try:
-            await self._ws.send(data)
-        except Exception:
-            pass
+            raise ExecError("exec connection closed")
+        await self._ws.send(data)
 
     async def recv(self) -> bytes:
         if self._closed:
             return b""
         try:
-            return await self._ws.recv()
+            data = await self._ws.recv()
+            # websockets may return str (text frame) for pings etc — encode to bytes
+            return data if isinstance(data, bytes) else data.encode()
         except Exception:
+            self._closed = True
             return b""
 
     async def close(self) -> None:
@@ -85,6 +86,7 @@ class FlyBackend:
         if not FLY_API_TOKEN:
             logger.warning("FLY_API_TOKEN not set — FlyBackend will fail on all API calls")
         self._token = FLY_API_TOKEN
+        self._app_ips: dict[str, str] = {}
 
     # ------------------------------------------------------------------
     # httpx client
@@ -94,7 +96,7 @@ class FlyBackend:
         return httpx.AsyncClient(
             base_url=FLY_API_BASE,
             headers={
-                "Authorization": f"Bearer {self._token}",
+                "Authorization": f"FlyV1 {self._token}",
                 "Content-Type": "application/json",
             },
             timeout=httpx.Timeout(30.0),
@@ -152,47 +154,40 @@ class FlyBackend:
     # ------------------------------------------------------------------
 
     def _spec_to_machine_config(self, session_id: str, spec: ComponentSpec) -> dict:
-        """Convert a ComponentSpec to a Fly Machines API config payload."""
+        """Convert a ComponentSpec to a Fly Machines API config payload.
+
+        No `services` configured — Fly service registration triggers auto-stop on
+        API-created apps (no fly.toml to set auto_stop_machines=off). Instead the
+        backend communicates via 6PN private IPv6 directly, and k6 targets the
+        app's private IP. Phase 2 of _wait_machine_healthy performs its own HTTP
+        health check against the private IP.
+        """
         env_dict = {k: str(v) for k, v in spec.env.items()}
 
-        services = []
-        for container_port, host_port in spec.ports.items():
-            port_num = int(container_port.split("/")[0])
-            svc = {
-                "protocol": "tcp",
-                "internal_port": port_num,
-            }
-            if host_port is not None:
-                svc["ports"] = [{"port": host_port}]
-            services.append(svc)
-
-        # Resource limits: Fly uses VM size or direct memory_mb
+        # Resource limits: Fly requires memory_mb in 256 MiB increments
+        memory_mb = max(256, ((spec.memory_mb + 255) // 256) * 256)
         guest = {
-            "memory_mb": spec.memory_mb,
+            "cpu_kind": "shared",
+            "memory_mb": memory_mb,
             "cpus": int(spec.cpus) or 1,
         }
+
+        # cmd and entrypoint belong inside config.init, NOT at the top level.
+        # Top-level cmd/entrypoint are silently ignored by Fly Machines API.
+        init: dict[str, Any] = {}
+        if spec.entrypoint:
+            init["entrypoint"] = spec.entrypoint
+        if spec.cmd:
+            init["cmd"] = spec.cmd
 
         config: dict[str, Any] = {
             "image": spec.image,
             "env": env_dict,
             "guest": guest,
+            "restart": {"policy": "always"},
         }
-        if spec.cmd:
-            config["cmd"] = spec.cmd
-        if services:
-            config["services"] = services
-        if spec.restart_policy and spec.restart_policy != "unless-stopped":
-            config["restart"] = {"policy": spec.restart_policy}
-
-        # Health check
-        if spec.health_check:
-            config["checks"] = {
-                "httpget" if spec.health_check.test[0] == "curl" else "script": {
-                    "type": "http" if spec.health_check.test[0] == "curl" else "script",
-                    "interval": f"{int(spec.health_check.interval_seconds * 1e9)}ns",
-                    "timeout": f"{int(spec.health_check.timeout_seconds * 1e9)}ns",
-                }
-            }
+        if init:
+            config["init"] = init
 
         return config
 
@@ -203,12 +198,14 @@ class FlyBackend:
         component: str,
         spec: ComponentSpec,
         client: httpx.AsyncClient,
-        timeout: float = 60.0,
+        timeout: float = 120.0,
     ) -> None:
-        """Poll a Fly Machine until 'started' or timeout."""
+        """Poll Fly Machine until 'started', then verify container health for components with ports."""
         deadline = time.time() + timeout
         interval = 2.0
+        private_ip = None
 
+        # Phase 1: wait for Fly machine state "started"
         while time.time() < deadline:
             try:
                 resp = await client.get(f"/apps/{app_name}/machines/{machine_id}")
@@ -218,62 +215,180 @@ class FlyBackend:
                 data = resp.json()
                 state = data.get("state", "")
                 if state == "started":
-                    logger.info("%s healthy after %.1fs", component, time.time() - (deadline - timeout))
-                    return
+                    private_ip = data.get("private_ip")
+                    elapsed = time.time() - (deadline - timeout)
+                    logger.info("%s machine started after %.1fs", component, elapsed)
+                    break
                 if state in ("stopped", "suspended", "destroyed"):
+                    events = data.get("events", [])
+                    event_summary = "; ".join(
+                        f"{e.get('type','?')}:{e.get('message','')}"
+                        for e in events[-5:]
+                    ) if events else "no events"
+                    logger.warning(
+                        "%s machine %s state=%s events=[%s]",
+                        component, machine_id[:12], state, event_summary,
+                    )
                     raise ComponentBootError(
-                        f"{component} machine is {state}: {data.get('message', '')}"
+                        f"{component} machine is {state}: events=[{event_summary}]"
                     )
             except SessionBackendError:
                 raise
             except Exception as e:
                 logger.debug("Fly health poll for %s: %s", component, e)
             await asyncio.sleep(interval)
+        else:
+            raise ComponentBootError(f"{component} health check timed out after {timeout}s")
 
-        raise ComponentBootError(f"{component} health check timed out after {timeout}s")
+        # Phase 2: if component exposes ports, verify container HTTP health
+        if spec.ports and private_ip:
+            first_port = list(spec.ports.keys())[0]
+            port_num = int(first_port.split("/")[0])
+            health_url = f"http://[{private_ip}]:{port_num}/health"
+            remaining = deadline - time.time()
+            http_deadline = time.time() + max(remaining, 30.0)
+            while time.time() < http_deadline:
+                try:
+                    hresp = await client.get(health_url)
+                    if hresp.status_code == 200:
+                        total_elapsed = time.time() - (deadline - timeout)
+                        logger.info("%s HTTP healthy after %.1fs", component, total_elapsed)
+                        return
+                except Exception:
+                    pass
+                await asyncio.sleep(1.0)
+            raise ComponentBootError(
+                f"{component} HTTP health check failed at {health_url} after machine started"
+            )
+        # No ports to check — machine started is sufficient
+        total_elapsed = time.time() - (deadline - timeout)
+        logger.info("%s healthy after %.1fs", component, total_elapsed)
 
     # ------------------------------------------------------------------
     # SessionBackend implementation
     # ------------------------------------------------------------------
+
+    async def _boot_machine(
+        self,
+        app_name: str,
+        session_id: str,
+        spec: ComponentSpec,
+        client: httpx.AsyncClient,
+    ) -> str:
+        """Create a single Fly Machine and wait for it to be healthy. Returns machine_id."""
+        config = self._spec_to_machine_config(session_id, spec)
+        machine_name = self._machine_name(session_id, spec.name)
+
+        resp = await client.post(
+            f"/apps/{app_name}/machines",
+            json={"name": machine_name, "config": config, "region": FLY_REGION},
+        )
+        if resp.status_code not in (200, 201):
+            body = resp.text[:500]
+            raise ComponentBootError(
+                f"Failed to create {spec.name} machine: {resp.status_code} {body}"
+            )
+        data = resp.json()
+        machine_id = data.get("id")
+        if not machine_id:
+            raise ComponentBootError(f"Failed to create {spec.name}: no machine id")
+
+        await self._wait_machine_healthy(app_name, machine_id, spec.name, spec, client)
+        logger.info("Booted %s (machine=%s)", spec.name, machine_id[:12])
+        return machine_id
+
+    async def _wait_dns_resolvable(self, hostname: str, timeout: float = 90.0) -> None:
+        """Poll until Fly 6PN DNS hostname resolves. No-op outside Fly network."""
+        loop = asyncio.get_event_loop()
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                await loop.run_in_executor(None, socket.getaddrinfo, hostname, None)
+                logger.info("6PN DNS resolved: %s", hostname)
+                return
+            except (socket.gaierror, OSError):
+                await asyncio.sleep(2)
+        logger.warning("6PN DNS wait timed out for %s after %ds — proceeding anyway", hostname, timeout)
 
     async def create_session(
         self,
         session_id: str,
         components: list[ComponentSpec],
     ) -> None:
-        """Create Fly app + boot all component machines."""
+        """Create Fly app + boot all component machines.
+
+        Boots data components (postgres, redis, etc.) first, fetches their
+        private IPv6 addresses, then rewrites .internal hostnames in the app
+        spec's env vars to use raw IPv6 before booting the app. This avoids
+        Fly 6PN DNS propagation delays entirely — IPs are available immediately.
+        """
         async with self._client() as client:
             app_name = await self._ensure_app(session_id, client)
 
-            for spec in components:
-                config = self._spec_to_machine_config(session_id, spec)
-                machine_name = self._machine_name(session_id, spec.name)
+            data_specs = [s for s in components if s.name != "app"]
+            app_specs = [s for s in components if s.name == "app"]
 
-                resp = await client.post(
-                    f"/apps/{app_name}/machines",
-                    json={
-                        "name": machine_name,
-                        "config": config,
-                        "region": FLY_REGION,
-                    },
-                )
-                if resp.status_code not in (200, 201):
-                    body = resp.text[:500]
-                    raise ComponentBootError(
-                        f"Failed to create {spec.name} machine: {resp.status_code} {body}"
-                    )
+            # Phase 1: boot data components, collect private IPs
+            ip_map: dict[str, str] = {}
+            for spec in data_specs:
+                await self._boot_machine(app_name, session_id, spec, client)
+                ip = await self._get_machine_private_ip(session_id, spec.name)
+                ip_map[spec.name] = ip
+                logger.info("%s private IPv6: %s", spec.name, ip)
 
-                data = resp.json()
-                machine_id = data.get("id")
-                if not machine_id:
-                    raise ComponentBootError(f"Failed to create {spec.name}: no machine id")
+            # Phase 2: rewrite .internal hostnames → [ipv6] in app env vars
+            # DATABASE_URL / REDIS_URL use sc-{id8}-postgres.sc-{id8}.internal format
+            # which doesn't resolve reliably; direct IPs always work on Fly 6PN.
+            for spec in app_specs:
+                for comp_name, ip in ip_map.items():
+                    machine_name = self._machine_name(session_id, comp_name)
+                    hostname = f"{machine_name}.{app_name}.internal"
+                    for k, v in list(spec.env.items()):
+                        if hostname in v:
+                            spec.env[k] = v.replace(hostname, f"[{ip}]")
+                            logger.info(
+                                "Patched app env %s: %s → [%s]", k, hostname, ip
+                            )
 
-                await self._wait_machine_healthy(app_name, machine_id, spec.name, spec, client)
-                logger.info("Booted %s (machine=%s)", spec.name, machine_id[:12])
+            # Phase 3: boot app with patched env
+            for spec in app_specs:
+                await self._boot_machine(app_name, session_id, spec, client)
+
+            # Cache app private IP for k6 TARGET_URL injection on first start_traffic call
+            try:
+                app_ip = await self._get_machine_private_ip(session_id, "app")
+                self._app_ips[session_id] = app_ip
+                logger.info("Cached app IPv6 for session %s: %s", session_id[:8], app_ip)
+            except Exception as e:
+                logger.warning("Could not cache app IP for %s: %s", session_id[:8], e)
 
     async def destroy_session(self, session_id: str) -> None:
-        """Delete the Fly app (which deletes all its machines)."""
+        """Stop k6 traffic, then delete the Fly app (which deletes all its machines)."""
+        try:
+            await self.set_k6_vus(session_id, 0, '')
+        except Exception:
+            logger.warning("k6 stop failed for %s, continuing cleanup", session_id[:8])
+        self._app_ips.pop(session_id, None)
         await self._delete_app(session_id)
+
+    async def destroy_all_sessions(self) -> None:
+        """Delete all orphan session apps matching sc-* pattern."""
+        async with self._client() as client:
+            try:
+                resp = await client.get(f"/apps?org_slug={FLY_ORG}")
+                if resp.status_code != 200:
+                    return
+                apps = resp.json().get("apps", [])
+                for app in apps:
+                    name = app.get("name", "")
+                    if name.startswith("sc-") and len(name) > 3 and name != "sc-images":
+                        try:
+                            await client.delete(f"/apps/{name}")
+                            logger.info("Startup cleanup: deleted orphan app %s", name)
+                        except Exception as e:
+                            logger.debug("Startup cleanup delete %s: %s", name, e)
+            except Exception as e:
+                logger.debug("Startup cleanup list apps failed: %s", e)
 
     async def add_component(self, session_id: str, spec: ComponentSpec) -> None:
         """Add a machine to an existing Fly app."""
@@ -284,11 +399,7 @@ class FlyBackend:
 
             resp = await client.post(
                 f"/apps/{app_name}/machines",
-                json={
-                    "name": machine_name,
-                    "config": config,
-                    "region": FLY_REGION,
-                },
+                json={"name": machine_name, "config": config, "region": FLY_REGION},
             )
             if resp.status_code not in (200, 201):
                 body = resp.text[:500]
@@ -370,6 +481,13 @@ class FlyBackend:
                     return ip
         raise ComponentNotFoundError(f"Machine {machine_name} not found in {app_name}")
 
+    async def get_component_ip(self, session_id: str, component: str) -> Optional[str]:
+        try:
+            ip = await self._get_machine_private_ip(session_id, component)
+            return f'[{ip}]'
+        except Exception:
+            return None
+
     async def exec_in_component(
         self,
         session_id: str,
@@ -389,7 +507,12 @@ class FlyBackend:
         private_ip = await self._get_machine_private_ip(session_id, component)
         ws_url = f"ws://[{private_ip}]:8765"
         try:
-            ws = await ws_client.connect(ws_url, open_timeout=10)
+            ws = await ws_client.connect(
+                ws_url,
+                open_timeout=10,
+                ping_interval=20,
+                ping_timeout=60,
+            )
             await ws.send(json.dumps({"cmd": cmd, "cols": 220, "rows": 50}))
             return FlyExecHandle(ws)
         except SessionBackendError:
@@ -465,15 +588,21 @@ class FlyBackend:
             for k in env_removals:
                 current_env.pop(k, None)
 
-        async with self._client() as client:
-            update_resp = await client.patch(
-                f"/apps/{app_name}/machines/{machine_id}",
-                json={"config": {"env": current_env}},
-            )
-            if update_resp.status_code != 200:
-                logger.warning("Env inject failed for %s: %d", component, update_resp.status_code)
+        current_config["env"] = current_env  # merge updated env into full config
 
-            # Signal the machine to restart with new env
+        async with self._client() as client:
+            update_resp = await client.post(
+                f"/apps/{app_name}/machines/{machine_id}",
+                json={"config": current_config},
+            )
+            if update_resp.status_code not in (200, 201):
+                logger.warning(
+                    "Env inject failed for %s: %d %s",
+                    component, update_resp.status_code, update_resp.text[:200],
+                )
+                return
+            logger.info("Env updated for %s machine %s", component, machine_id[:12])
+            # POST update replaces machine config; explicit restart ensures env is picked up
             await client.post(f"/apps/{app_name}/machines/{machine_id}/restart")
 
     async def get_container_port(
@@ -485,3 +614,58 @@ class FlyBackend:
         """Fly does not expose host ports by default — return None.
         Internal communication uses 6PN hostnames."""
         return None  # Fly services are internal via 6PN
+
+    def get_app_ip(self, session_id: str) -> Optional[str]:
+        """Return cached app private IPv6 for metrics/logs access."""
+        return self._app_ips.get(session_id)
+
+    async def set_k6_vus(
+        self,
+        session_id: str,
+        rps: int,
+        script_b64: str,
+        env_overrides: Optional[dict[str, str]] = None,
+    ) -> None:
+        """Delegate k6 traffic to the shared k6 orchestrator service. rps=0 stops traffic."""
+        k6_service_url = os.environ.get("K6_SERVICE_URL")
+        if not k6_service_url:
+            logger.error("K6_SERVICE_URL not set — cannot start/stop k6 traffic")
+            return
+
+        if rps <= 0:
+            async with httpx.AsyncClient() as client:
+                resp = await client.post(
+                    f"{k6_service_url}/stop",
+                    json={"session_id": session_id},
+                )
+                resp.raise_for_status()
+                logger.info("k6 stop request sent for session %s", session_id)
+            return
+
+        # k6 runs in a separate Fly app and reaches the session app over 6PN.
+        # Cross-app {machine}.{app}.internal DNS does not resolve reliably, so we
+        # target the app machine's raw private IPv6. Cached at create; resolve
+        # live on miss (the in-memory cache is per-worker).
+        app_ip = self._app_ips.get(session_id)
+        if not app_ip:
+            app_ip = await self._get_machine_private_ip(session_id, "app")
+            self._app_ips[session_id] = app_ip
+        target_url = f"http://[{app_ip}]:8080"
+
+        async with httpx.AsyncClient() as client:
+            try:
+                resp = await client.post(
+                    f"{k6_service_url}/run",
+                    json={
+                        "session_id": session_id,
+                        "rps": rps,
+                        "script_b64": script_b64,
+                        "target_url": target_url,
+                        "env_overrides": env_overrides or {},
+                    },
+                )
+                resp.raise_for_status()
+                logger.info("k6 run request sent: rps=%d target=%s", rps, target_url)
+            except Exception as e:
+                logger.error("Failed to send k6 run request: %s", e)
+                raise
