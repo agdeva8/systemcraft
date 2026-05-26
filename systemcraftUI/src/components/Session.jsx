@@ -11,7 +11,7 @@ import TerminalPanel from '../panels/TerminalPanel'
 import CodePanel from '../panels/CodePanel'
 import AiPanel from '../panels/AiPanel'
 import FloatingWrapper from './FloatingWrapper'
-import { metricsEventSource, applyState, setTraffic as apiSetTraffic, addComponent as apiAddComponent, saveSession, listSavedSessions, resumeSession, renameSavedSession } from '../lib/api'
+import { metricsEventSource, applyState, setTraffic as apiSetTraffic, addComponent as apiAddComponent, saveSession, listSavedSessions, resumeSession, renameSavedSession, deleteSavedSession } from '../lib/api'
 import { useSessionLifecycle } from '../hooks/useSessionLifecycle'
 
 /* ── Shared context so panel components get live props ─────────── */
@@ -198,7 +198,7 @@ function MetricCell({ label, value, raw, metricKey, unit, flashing }) {
 const STEPS = ['Baseline', 'Cache layer', 'Thundering herd', 'Hot key']
 
 /* ── Main Session ────────────────────────────────────────────────── */
-export default function Session({ view, onBack, onFinish, userTag }) {
+export default function Session({ view, liveSessionId, sessionLoading, sessionError, onRetry, onBack, onFinish, userTag }) {
   const [traffic, setTraffic]         = useState(2340)
   const [trafficRunning, setTrafficRunning] = useState(false)
   const [trafficError, setTrafficError]     = useState(null)
@@ -228,7 +228,7 @@ export default function Session({ view, onBack, onFinish, userTag }) {
   const apiRef = useRef(null)
 
   const target = view?.target || view?.slug || 'cache-aside'
-  const sessionId = view?.session_id
+  const sessionId = liveSessionId ?? view?.session_id
   const scenario = view?.scenario || 'url_shortener'
   const { isConnected } = useSessionLifecycle(sessionId)
   const OBJECTIVE = 'Diagnose connection pool exhaustion then add a Redis cache layer — cache hit ratio must exceed 85%.'
@@ -540,106 +540,158 @@ export default function Session({ view, onBack, onFinish, userTag }) {
               <Box sx={{ fontFamily: '"JetBrains Mono"', fontSize: '0.5rem', color: C.ink3 }}>· sc_{sessionId?.slice(0,8) ?? '…'}</Box>
             </Box>
 
-            {/* Save button */}
-            <Box
-              component="button"
-              onClick={handleSaveSession}
-              title="Save session"
-              sx={{
-                fontFamily: '"JetBrains Mono"', fontSize: '0.5625rem', fontWeight: 700,
-                color: sessionSavedId ? C.ok : C.ink3,
-                bgcolor: 'transparent',
-                border: `1px solid ${sessionSavedId ? C.ok + '44' : C.line3}`,
-                borderRadius: 0.75, px: 1, py: 0.125, cursor: 'pointer',
-                '&:hover': { bgcolor: C.bg2, color: C.ink1 },
-              }}
-            >{sessionSavedId ? 'saved' : 'save'}</Box>
-
-            {/* Load sessions dropdown */}
-            <Box ref={sessionMenuRef} sx={{ position: 'relative' }}>
+            {sessionLoading ? (
+              <Box sx={{
+                fontFamily: '"JetBrains Mono"', fontSize: '0.5625rem', color: C.ink3,
+                bgcolor: C.bg2, border: `1px solid ${C.line2}`, borderRadius: 1,
+                px: 1.5, py: 0.125,
+                '@keyframes pulseBoot': {
+                  '0%': { opacity: 0.4 },
+                  '50%': { opacity: 1 },
+                  '100%': { opacity: 0.4 },
+                },
+                animation: 'pulseBoot 0.8s ease-in-out infinite',
+              }}>
+                booting session...
+              </Box>
+            ) : sessionError ? (
               <Box
                 component="button"
-                onClick={handleLoadSessions}
-                title="Load saved session"
+                onClick={onRetry}
                 sx={{
                   fontFamily: '"JetBrains Mono"', fontSize: '0.5625rem', fontWeight: 700,
-                  color: showSessionMenu ? C.accent : C.ink3, bgcolor: showSessionMenu ? C.accentSoft : 'transparent',
-                  border: `1px solid ${showSessionMenu ? C.accentLine : C.line3}`, borderRadius: 0.75, px: 1, py: 0.125, cursor: 'pointer',
-                  display: 'inline-flex', alignItems: 'center', gap: 0.5,
-                  '&:hover': { bgcolor: C.bg2, color: C.ink1 },
+                  color: C.crit, bgcolor: C.critSoft,
+                  border: `1px solid ${C.crit}44`, borderRadius: 1,
+                  px: 1.5, py: 0.125, cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  '&:hover': { bgcolor: 'rgba(248,113,113,0.18)' },
                 }}
-              >load <Box component="span" sx={{ fontSize: '0.4rem', opacity: 0.6 }}>▼</Box></Box>
-              {showSessionMenu && (
-                <Box sx={{
-                  position: 'absolute', top: '100%', right: 0, mt: 0.5,
-                  bgcolor: C.bg1, border: `1px solid ${C.line2}`, borderRadius: 1,
-                  minWidth: 200, maxHeight: 240, overflowY: 'auto', zIndex: 1000,
-                  boxShadow: '0 4px 12px rgba(0,0,0,0.4)',
-                }}>
-                  <Box sx={{ px: 1.5, py: 0.75, fontFamily: '"JetBrains Mono"', fontSize: '0.5rem', fontWeight: 700, color: C.ink3, letterSpacing: '0.1em', textTransform: 'uppercase', borderBottom: `1px solid ${C.line1}` }}>
-                    saved sessions
-                  </Box>
-                  {savedSessions.length === 0 ? (
-                    <Box sx={{ px: 1.5, py: 1, fontFamily: '"JetBrains Mono"', fontSize: '0.5625rem', color: C.ink3 }}>no saved sessions</Box>
-                  ) : (
-                    savedSessions.map(s => (
-                      <Box
-                        key={s.saved_id}
-                        component="button"
-                        onClick={() => {
-                          setShowSessionMenu(false)
-                          handleResumeSession(s)
-                        }}
-                        sx={{
-                          display: 'block', width: '100%', textAlign: 'left',
-                          fontFamily: '"JetBrains Mono"', fontSize: '0.5625rem', color: C.ink2,
-                          bgcolor: 'transparent', border: 'none', cursor: 'pointer',
-                          px: 1.5, py: 0.75,
-                          '&:hover': { bgcolor: C.bg2, color: C.ink1 },
-                          borderBottom: `1px solid ${C.line0}`,
-                        }}
-                      >
-                        <Box sx={{ fontWeight: 700, color: C.ink1 }}>{s.label}</Box>
-                        <Box sx={{ fontSize: '0.5rem', color: C.ink3, mt: 0.25 }}>
-                          {s.scenario} / {s.state} · sc_{s.session_id?.slice(0,8)}
-                        </Box>
-                      </Box>
-                    ))
-                  )}
+              >
+                session error — retry
+              </Box>
+            ) : (
+              <>
+                {/* Save button */}
+                <Box
+                  component="button"
+                  onClick={handleSaveSession}
+                  title="Save session"
+                  sx={{
+                    fontFamily: '"JetBrains Mono"', fontSize: '0.5625rem', fontWeight: 700,
+                    color: sessionSavedId ? C.ok : C.ink3,
+                    bgcolor: 'transparent',
+                    border: `1px solid ${sessionSavedId ? C.ok + '44' : C.line3}`,
+                    borderRadius: 0.75, px: 1, py: 0.125, cursor: 'pointer',
+                    '&:hover': { bgcolor: C.bg2, color: C.ink1 },
+                  }}
+                >{sessionSavedId ? 'saved' : 'save'}</Box>
+
+                {/* Load sessions dropdown */}
+                <Box ref={sessionMenuRef} sx={{ position: 'relative' }}>
                   <Box
                     component="button"
-                    onClick={() => { setShowSessionMenu(false); handleNewSession() }}
+                    onClick={handleLoadSessions}
+                    title="Load saved session"
                     sx={{
-                      display: 'block', width: '100%', textAlign: 'center',
                       fontFamily: '"JetBrains Mono"', fontSize: '0.5625rem', fontWeight: 700,
-                      color: C.accent, bgcolor: C.accentSoft,
-                      border: 'none', borderTop: `1px solid ${C.accentLine}`,
-                      cursor: 'pointer', px: 1.5, py: 0.75,
-                      '&:hover': { bgcolor: C.accent, color: C.bg0 },
+                      color: showSessionMenu ? C.accent : C.ink3, bgcolor: showSessionMenu ? C.accentSoft : 'transparent',
+                      border: `1px solid ${showSessionMenu ? C.accentLine : C.line3}`, borderRadius: 0.75, px: 1, py: 0.125, cursor: 'pointer',
+                      display: 'inline-flex', alignItems: 'center', gap: 0.5,
+                      '&:hover': { bgcolor: C.bg2, color: C.ink1 },
                     }}
-                  >+ new session</Box>
+                  >load <Box component="span" sx={{ fontSize: '0.4rem', opacity: 0.6 }}>▼</Box></Box>
+                  {showSessionMenu && (
+                    <Box sx={{
+                      position: 'absolute', top: '100%', right: 0, mt: 0.5,
+                      bgcolor: C.bg1, border: `1px solid ${C.line2}`, borderRadius: 1,
+                      minWidth: 200, maxHeight: 240, overflowY: 'auto', zIndex: 1000,
+                      boxShadow: '0 4px 12px rgba(0,0,0,0.4)',
+                    }}>
+                      <Box sx={{ px: 1.5, py: 0.75, fontFamily: '"JetBrains Mono"', fontSize: '0.5rem', fontWeight: 700, color: C.ink3, letterSpacing: '0.1em', textTransform: 'uppercase', borderBottom: `1px solid ${C.line1}` }}>
+                        saved sessions
+                      </Box>
+                      {savedSessions.length === 0 ? (
+                        <Box sx={{ px: 1.5, py: 1, fontFamily: '"JetBrains Mono"', fontSize: '0.5625rem', color: C.ink3 }}>no saved sessions</Box>
+                      ) : (
+                        savedSessions.map(s => (
+                          <Box key={s.saved_id} sx={{ display: 'flex', alignItems: 'center', borderBottom: `1px solid ${C.line0}`, '&:last-child': { borderBottom: 'none' } }}>
+                            <Box
+                              component="button"
+                              onClick={() => {
+                                setShowSessionMenu(false)
+                                handleResumeSession(s)
+                              }}
+                              sx={{
+                                flex: 1, textAlign: 'left',
+                                fontFamily: '"JetBrains Mono"', fontSize: '0.5625rem', color: C.ink2,
+                                bgcolor: 'transparent', border: 'none', cursor: 'pointer',
+                                px: 1.5, py: 0.75, minWidth: 0,
+                                '&:hover': { bgcolor: C.bg2, color: C.ink1 },
+                              }}
+                            >
+                              <Box sx={{ fontWeight: 700, color: C.ink1 }}>{s.label}</Box>
+                              <Box sx={{ fontSize: '0.5rem', color: C.ink3, mt: 0.25 }}>
+                                {s.scenario} / {s.state} · sc_{s.session_id?.slice(0,8)}
+                              </Box>
+                            </Box>
+                            <Box
+                              component="button"
+                              onClick={async (e) => {
+                                e.stopPropagation()
+                                try {
+                                  await deleteSavedSession(s.saved_id)
+                                  setSavedSessions(prev => prev.filter(x => x.saved_id !== s.saved_id))
+                                } catch (e2) {
+                                  console.error('delete failed:', e2)
+                                }
+                              }}
+                              title="Delete saved session"
+                              sx={{
+                                fontFamily: '"JetBrains Mono"', fontSize: '0.625rem', color: C.ink4,
+                                background: 'none', border: 'none', cursor: 'pointer',
+                                px: 1, py: 0.5, flexShrink: 0, lineHeight: 1,
+                                '&:hover': { color: C.crit },
+                              }}
+                            >×</Box>
+                          </Box>
+                        ))
+                      )}
+                      <Box
+                        component="button"
+                        onClick={() => { setShowSessionMenu(false); handleNewSession() }}
+                        sx={{
+                          display: 'block', width: '100%', textAlign: 'center',
+                          fontFamily: '"JetBrains Mono"', fontSize: '0.5625rem', fontWeight: 700,
+                          color: C.accent, bgcolor: C.accentSoft,
+                          border: 'none', borderTop: `1px solid ${C.accentLine}`,
+                          cursor: 'pointer', px: 1.5, py: 0.75,
+                          '&:hover': { bgcolor: C.accent, color: C.bg0 },
+                        }}
+                      >+ new session</Box>
+                    </Box>
+                  )}
                 </Box>
-              )}
-            </Box>
 
-            <Box sx={{ fontFamily: '"JetBrains Mono"', fontSize: '0.625rem', color: C.ink2, border: `1px solid ${C.line3}`, borderRadius: 0.75, px: 1, py: 0.25 }}>$0.18</Box>
-            <Box
-              component="button"
-              onClick={() => setAiOpen(o => !o)}
-              sx={{
-                display: 'inline-flex', alignItems: 'center', gap: 0.75,
-                fontFamily: '"IBM Plex Sans", sans-serif', fontSize: '0.875rem', fontWeight: 700,
-                color: aiOpen ? C.bg0 : C.accent,
-                bgcolor: aiOpen ? C.accent : C.accentSoft,
-                border: `1.5px solid ${C.accent}`,
-                borderRadius: 1, px: 1.5, py: 0.25, cursor: 'pointer',
-                transition: 'all 0.15s', lineHeight: 1,
-                '&:hover': { bgcolor: C.accent, color: C.bg0 },
-              }}
-            >
-              <AutoAwesomeIcon sx={{ fontSize: 17 }} />
-              AI
-            </Box>
+                <Box sx={{ fontFamily: '"JetBrains Mono"', fontSize: '0.625rem', color: C.ink2, border: `1px solid ${C.line3}`, borderRadius: 0.75, px: 1, py: 0.25 }}>$0.18</Box>
+                <Box
+                  component="button"
+                  onClick={() => setAiOpen(o => !o)}
+                  sx={{
+                    display: 'inline-flex', alignItems: 'center', gap: 0.75,
+                    fontFamily: '"IBM Plex Sans", sans-serif', fontSize: '0.875rem', fontWeight: 700,
+                    color: aiOpen ? C.bg0 : C.accent,
+                    bgcolor: aiOpen ? C.accent : C.accentSoft,
+                    border: `1.5px solid ${C.accent}`,
+                    borderRadius: 1, px: 1.5, py: 0.25, cursor: 'pointer',
+                    transition: 'all 0.15s', lineHeight: 1,
+                    '&:hover': { bgcolor: C.accent, color: C.bg0 },
+                  }}
+                >
+                  <AutoAwesomeIcon sx={{ fontSize: 17 }} />
+                  AI
+                </Box>
+              </>
+            )}
           </Box>
         </Box>
 
@@ -688,8 +740,10 @@ export default function Session({ view, onBack, onFinish, userTag }) {
                     borderColor: trafficRunning ? C.crit : C.accentLine,
                     bgcolor: trafficRunning ? 'rgba(255,80,80,0.1)' : C.accentSoft,
                     color: trafficRunning ? C.crit : C.accent,
-                    borderRadius: '3px', cursor: 'pointer', letterSpacing: '0.08em',
+                    borderRadius: '3px', cursor: sessionLoading ? 'not-allowed' : 'pointer', letterSpacing: '0.08em',
                     textTransform: 'uppercase', lineHeight: 1.4,
+                    opacity: sessionLoading ? 0.35 : 1,
+                    pointerEvents: sessionLoading ? 'none' : 'auto',
                     '&:hover': { opacity: 0.8 },
                   }}
                 >

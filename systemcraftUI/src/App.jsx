@@ -5,8 +5,7 @@ import { C } from './theme'
 import Landing from './components/Landing'
 import Session from './components/Session'
 import Scorecard from './components/Scorecard'
-import ConceptBootPage from './components/ConceptBootPage'
-import { fetchCatalog, createSession, destroySession } from './lib/api'
+import { fetchCatalog, createSession, destroySession, listSavedSessions, resumeSession } from './lib/api'
 import { SHELVES, SCENARIOS, TECHNOLOGIES, ALL_CONCEPTS } from './data'
 
 const STATIC_CATALOG = { shelves: SHELVES, scenarios: SCENARIOS, technologies: TECHNOLOGIES, all_concepts: ALL_CONCEPTS }
@@ -112,70 +111,117 @@ function LandingRoute({ catalog }) {
   return <Landing onLaunch={launch} catalog={catalog} />
 }
 
-// ── Route: Concept session (background boot, immediate info UI) ─────────────
+// ── Route: Concept session (background boot with fallback chain, immediate UI) ──
 
 function ConceptRoute({ catalog }) {
   const { slug } = useParams()
   const navigate = useNavigate()
   const [concept, setConcept] = useState(null)
-  const [sessionId, setSessionId] = useState(null)
-  const [bootError, setBootError] = useState(null)
-  const [launched, setLaunched] = useState(false)
-  const creatingRef = useRef(false)
+  const [liveSessionId, setLiveSessionId] = useState(null)
+  const [sessionSavedId, setSessionSavedId] = useState(null)
+  const [sessionLoading, setSessionLoading] = useState(true)
+  const [sessionError, setSessionError] = useState(null)
+  const bootingRef = useRef(false)
   const userTag = useRef(getUserTag()).current
 
-  const startSession = useCallback(() => {
-    if (!concept) return
-    creatingRef.current = true
-    setBootError(null)
-    createSession({
-      scenario: concept.scenario,
-      boot_state: concept.state,
-      concept_target: concept.slug,
-      user_tag: userTag,
-    })
-      .then(s => {
+  const bootSession = useCallback(() => {
+    if (!concept || bootingRef.current) return
+    bootingRef.current = true
+    setSessionLoading(true)
+    setSessionError(null)
+    setLiveSessionId(null)
+    setSessionSavedId(null)
+
+    const runFallback = async () => {
+      let savedList = []
+      try {
+        const data = await listSavedSessions(userTag)
+        savedList = (data.saved || [])
+          .filter(s => s.concept_slug === slug)
+          .sort((a, b) => new Date(b.saved_at) - new Date(a.saved_at))
+      } catch {}
+
+      for (const saved of savedList) {
+        try {
+          const info = await resumeSession(saved.saved_id)
+          if (info && info.session_id) {
+            setConceptSession(slug, info.session_id)
+            setLiveSessionId(info.session_id)
+            setSessionSavedId(saved.saved_id)
+            setSessionLoading(false)
+            bootingRef.current = false
+            return
+          }
+        } catch {}
+      }
+
+      try {
+        const s = await createSession({
+          scenario: concept.scenario,
+          boot_state: concept.state,
+          concept_target: concept.slug,
+          user_tag: userTag,
+        })
         setConceptSession(slug, s.session_id)
-        setSessionId(s.session_id)
-        creatingRef.current = false
-      })
-      .catch(err => {
-        console.error('Session create failed', err)
-        setBootError(err.message || 'Session creation failed')
-        creatingRef.current = false
-      })
+        setLiveSessionId(s.session_id)
+        setSessionSavedId(s.saved_id || null)
+        setSessionLoading(false)
+        bootingRef.current = false
+      } catch (err) {
+        setSessionError(err.message || 'Session creation failed')
+        setSessionLoading(false)
+        bootingRef.current = false
+      }
+    }
+
+    runFallback()
   }, [concept, slug, userTag])
 
   useEffect(() => {
     if (!catalog) return
     const c = catalog.all_concepts?.find(c => c.slug === slug)
     if (!c) {
-      setBootError(`Unknown concept: ${slug}`)
+      setSessionError(`Unknown concept: ${slug}`)
       return
     }
     setConcept(c)
   }, [slug, catalog])
 
   useEffect(() => {
-    if (!concept || creatingRef.current || launched || sessionId || bootError) return
-    startSession()
-  }, [concept, launched, sessionId, bootError, startSession])
+    if (!concept || bootingRef.current || liveSessionId || sessionError) return
+    bootSession()
+  }, [concept, liveSessionId, sessionError, bootSession])
 
   const handleBack = useCallback(() => {
-    if (sessionId) destroySession(sessionId).catch(() => {})
+    if (liveSessionId) destroySession(liveSessionId).catch(() => {})
     navigate('/')
-  }, [sessionId, navigate])
+  }, [liveSessionId, navigate])
 
-  if (!catalog || (!concept && !bootError)) return <LoadingScreen />
-  if (!concept && bootError) return (
+  const handleRetry = useCallback(() => {
+    bootingRef.current = false
+    setSessionError(null)
+    setSessionLoading(true)
+  }, [])
+
+  if (!catalog || (!concept && !sessionError)) return <LoadingScreen />
+  if (!concept && sessionError) return (
     <Box sx={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center', bgcolor: C.bg0 }}>
-      <Box sx={{ fontFamily: '"JetBrains Mono", monospace', fontSize: '0.8125rem', color: C.crit }}>{bootError}</Box>
+      <Box sx={{ fontFamily: '"JetBrains Mono", monospace', fontSize: '0.8125rem', color: C.crit }}>{sessionError}</Box>
     </Box>
   )
-  if (launched) return (
-    <Session view={{ ...concept, session_id: sessionId, saved_id: null }} onBack={handleBack} onFinish={() => navigate('/scorecard')} userTag={userTag} />
+
+  return (
+    <Session
+      view={{ ...concept, session_id: null, saved_id: sessionSavedId }}
+      liveSessionId={liveSessionId}
+      sessionLoading={sessionLoading}
+      sessionError={sessionError}
+      onRetry={handleRetry}
+      onBack={handleBack}
+      onFinish={() => navigate('/scorecard')}
+      userTag={userTag}
+    />
   )
-  return <ConceptBootPage concept={concept} sessionId={sessionId} bootError={bootError} onRetry={startSession} onLaunch={() => setLaunched(true)} onBack={handleBack} />
 }
 
 // ── Route: Scenario session (resumes on refresh, boots at state0_baseline) ─────
