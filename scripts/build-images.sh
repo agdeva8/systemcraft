@@ -9,7 +9,7 @@ build_image() {
     local tag="$2"
     local dockerfile="$3"
     echo "=== Building $name ==="
-    if docker build $NO_CACHE -t "$tag" -f "$dockerfile" .; then
+    if docker build --platform linux/amd64 $NO_CACHE -t "$tag" -f "$dockerfile" .; then
         echo "[OK] $name"
     else
         echo "[FAIL] $name"
