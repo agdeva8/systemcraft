@@ -197,6 +197,18 @@ export async function fetchScaleConfig() {
   return res.json()
 }
 
+export async function registerUser(userTag, username) {
+  try {
+    const res = await fetch((import.meta.env.VITE_API_URL || '') + '/api/user/me', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user_tag: userTag, username }),
+    })
+    if (!res.ok) return null
+    return res.json()
+  } catch { return null }
+}
+
 export function createHeartbeatWs(sessionId) {
   const wsBase = API_BASE.replace(/^http/, 'ws')
   const url = `${wsBase}/api/session/${sessionId}/heartbeat`

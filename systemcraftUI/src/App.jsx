@@ -5,20 +5,11 @@ import { C } from './theme'
 import Landing from './components/Landing'
 import Session from './components/Session'
 import Scorecard from './components/Scorecard'
-import { fetchCatalog, createSession, destroySession, listSavedSessions, resumeSession } from './lib/api'
+import { getUserTag, getUsername } from './lib/user'
+import { fetchCatalog, createSession, destroySession, listSavedSessions, resumeSession, registerUser } from './lib/api'
 import { SHELVES, SCENARIOS, TECHNOLOGIES, ALL_CONCEPTS } from './data'
 
 const STATIC_CATALOG = { shelves: SHELVES, scenarios: SCENARIOS, technologies: TECHNOLOGIES, all_concepts: ALL_CONCEPTS }
-
-// ── User identity ──────────────────────────────────────────────────────────────
-function getUserTag() {
-  let tag = localStorage.getItem('sc_user_tag')
-  if (!tag) {
-    tag = 'u_' + crypto.randomUUID().slice(0, 12)
-    localStorage.setItem('sc_user_tag', tag)
-  }
-  return tag
-}
 
 // ── Concept → session mapping (survives refresh) ───────────────────────────────
 function getConceptSession(conceptSlug) {
@@ -121,6 +112,7 @@ function ConceptRoute({ catalog }) {
   const [sessionSavedId, setSessionSavedId] = useState(null)
   const [sessionLoading, setSessionLoading] = useState(true)
   const [sessionError, setSessionError] = useState(null)
+  const [bootPhase, setBootPhase] = useState('checking')
   const bootingRef = useRef(false)
   const userTag = useRef(getUserTag()).current
 
@@ -131,6 +123,7 @@ function ConceptRoute({ catalog }) {
     setSessionError(null)
     setLiveSessionId(null)
     setSessionSavedId(null)
+    setBootPhase('checking')
 
     const runFallback = async () => {
       let savedList = []
@@ -140,6 +133,8 @@ function ConceptRoute({ catalog }) {
           .filter(s => s.concept_slug === slug)
           .sort((a, b) => new Date(b.saved_at) - new Date(a.saved_at))
       } catch {}
+
+      setBootPhase('booting')
 
       for (const saved of savedList) {
         try {
@@ -216,6 +211,7 @@ function ConceptRoute({ catalog }) {
       liveSessionId={liveSessionId}
       sessionLoading={sessionLoading}
       sessionError={sessionError}
+      bootPhase={bootPhase}
       onRetry={handleRetry}
       onBack={handleBack}
       onFinish={() => navigate('/scorecard')}
@@ -276,6 +272,12 @@ function AppInner() {
     fetchCatalog()
       .then(setCatalog)
       .catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    const tag = getUserTag()
+    const name = getUsername()
+    registerUser(tag, name)
   }, [])
 
   return (

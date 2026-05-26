@@ -40,6 +40,7 @@ from catalog_data import ALL_CONCEPTS, SCENARIOS, SHELVES, TECHNOLOGIES
 from session_manager import SessionManager, VU_SCALE_FACTOR, MAX_ACTUAL_VUS, RPS_PER_VU
 import metrics_collector as mc
 import auth as auth_module
+import persistence
 
 from contextlib import asynccontextmanager
 
@@ -125,6 +126,30 @@ def get_scenario(scenario_id: str):
     if not scenario:
         raise HTTPException(status_code=404, detail=f"scenario {scenario_id!r} not found")
     return scenario
+
+
+# ── Users ────────────────────────────────────────────────────────────────────────
+
+
+class UserRegistrationBody(BaseModel):
+    user_tag: str
+    username: str
+
+
+@app.post("/api/user/me")
+async def register_user(body: UserRegistrationBody):
+    entry = await persistence.upsert_user(body.user_tag, body.username)
+    return entry
+
+
+@app.get("/api/user/me")
+async def get_user_me(x_user_tag: str = Header("")):
+    if not x_user_tag:
+        raise HTTPException(status_code=400, detail="X-User-Tag header required")
+    user = await persistence.get_user(x_user_tag)
+    if not user:
+        raise HTTPException(status_code=404, detail="user not found")
+    return user
 
 
 # ── Auth ────────────────────────────────────────────────────────────────────────
@@ -690,8 +715,8 @@ async def terminal_ws(websocket: WebSocket, session_id: str, service: str):
     shell_map = {
         "postgres": ["psql", "-U", "postgres", "-d", "urlshortener", "--single-line"],
         "redis": ["redis-cli"],
-        "kafka": ["/bin/bash"],
-        "app": ["/bin/bash"],
+        "kafka": ["/usr/bin/zsh"],
+        "app": ["/usr/bin/zsh"],
     }
     shell_cmd = shell_map.get(service, ["/bin/sh"])
 

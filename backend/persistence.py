@@ -2,7 +2,7 @@
 persistence.py — Session persistence abstraction.
 
 Production: Supabase Postgres via REST API + service_role key.
-Development: JSON file at backend/saved_sessions.json.
+Development: SQLite at backend/systemcraft.db.
 
 Switches automatically based on SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY env vars.
 """
@@ -14,13 +14,14 @@ import time
 from pathlib import Path
 from typing import Optional
 
+import aiosqlite
 import httpx
 
 logger = logging.getLogger(__name__)
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
-SAVED_SESSIONS_PATH = Path(__file__).parent / "saved_sessions.json"
+DB_PATH = Path(__file__).parent / "systemcraft.db"
 
 MAX_SAVED_PER_USER = 100
 SAVED_TTL_SECONDS = 7 * 24 * 3600
@@ -41,23 +42,19 @@ def _pg_client() -> httpx.AsyncClient:
 
 
 # ---------------------------------------------------------------------------
-# File-based persistence (dev fallback)
+# SQLite persistence (dev fallback)
 # ---------------------------------------------------------------------------
 
 
-def _load_file() -> dict:
-    if SAVED_SESSIONS_PATH.exists():
+def _row_to_session(row, description) -> dict:
+    """Convert an aiosqlite.Row to a session dict with running_components parsed from JSON."""
+    d = dict(row)
+    if isinstance(d.get("running_components"), str):
         try:
-            with open(SAVED_SESSIONS_PATH) as f:
-                return json.load(f)
-        except (json.JSONDecodeError, OSError):
-            return {}
-    return {}
-
-
-def _save_file(data: dict) -> None:
-    with open(SAVED_SESSIONS_PATH, "w") as f:
-        json.dump(data, f, indent=2, default=str)
+            d["running_components"] = json.loads(d["running_components"])
+        except (json.JSONDecodeError, TypeError):
+            d["running_components"] = []
+    return d
 
 
 # ---------------------------------------------------------------------------
@@ -103,10 +100,17 @@ async def save_session(
             else:
                 return entry
 
-    # File fallback
-    data = _load_file()
-    data[saved_id] = entry
-    _save_file(data)
+    # SQLite fallback
+    async with aiosqlite.connect(DB_PATH) as db:
+        running_json = json.dumps(running_components or [])
+        await db.execute(
+            """INSERT OR REPLACE INTO saved_sessions
+               (saved_id, label, session_id, scenario, state, concept_slug, running_components, display_vus, user_tag, saved_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (entry["saved_id"], entry["label"], session_id, scenario, state, concept_slug,
+             running_json, display_vus, user_tag, entry["saved_at"]),
+        )
+        await db.commit()
     return entry
 
 
@@ -126,15 +130,16 @@ async def list_saved_sessions(user_tag: str) -> list[dict]:
                 return resp.json()
             logger.warning("Supabase list failed (%d)", resp.status_code)
 
-    # File fallback
-    now = time.time()
-    data = _load_file()
-    user_saves = [
-        s for s in data.values()
-        if s.get("user_tag") == user_tag and now - s.get("saved_at", 0) < SAVED_TTL_SECONDS
-    ]
-    user_saves.sort(key=lambda s: s.get("saved_at", 0), reverse=True)
-    return user_saves
+    # SQLite fallback
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cutoff = int(time.time()) - SAVED_TTL_SECONDS
+        cursor = await db.execute(
+            "SELECT * FROM saved_sessions WHERE user_tag=? AND saved_at > ? ORDER BY saved_at DESC LIMIT ?",
+            (user_tag, cutoff, MAX_SAVED_PER_USER),
+        )
+        rows = await cursor.fetchall()
+        return [_row_to_session(r, cursor.description) for r in rows]
 
 
 async def find_saved_by_concept(user_tag: str, concept_slug: str) -> Optional[dict]:
@@ -155,16 +160,15 @@ async def find_saved_by_concept(user_tag: str, concept_slug: str) -> Optional[di
                 if rows:
                     return rows[0]
 
-    # File fallback
-    data = _load_file()
-    matches = [
-        s for s in data.values()
-        if s.get("user_tag") == user_tag and s.get("concept_slug") == concept_slug
-    ]
-    if not matches:
-        return None
-    matches.sort(key=lambda s: s.get("saved_at", 0), reverse=True)
-    return matches[0]
+    # SQLite fallback
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            "SELECT * FROM saved_sessions WHERE user_tag=? AND concept_slug=? ORDER BY saved_at DESC LIMIT 1",
+            (user_tag, concept_slug),
+        )
+        row = await cursor.fetchone()
+        return _row_to_session(row, cursor.description) if row else None
 
 
 async def find_saved_by_session_id(session_id: str) -> Optional[dict]:
@@ -183,12 +187,15 @@ async def find_saved_by_session_id(session_id: str) -> Optional[dict]:
                 if rows:
                     return rows[0]
 
-    # File fallback
-    data = _load_file()
-    for s in data.values():
-        if s.get("session_id") == session_id:
-            return s
-    return None
+    # SQLite fallback
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            "SELECT * FROM saved_sessions WHERE session_id=? LIMIT 1",
+            (session_id,),
+        )
+        row = await cursor.fetchone()
+        return _row_to_session(row, cursor.description) if row else None
 
 
 async def delete_saved_session(saved_id: str) -> None:
@@ -202,10 +209,10 @@ async def delete_saved_session(saved_id: str) -> None:
             if resp.status_code not in (200, 204):
                 logger.warning("Supabase delete failed (%d)", resp.status_code)
 
-    # File fallback
-    data = _load_file()
-    data.pop(saved_id, None)
-    _save_file(data)
+    # SQLite fallback
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM saved_sessions WHERE saved_id=?", (saved_id,))
+        await db.commit()
 
 
 async def rename_saved_session(saved_id: str, new_label: str) -> Optional[dict]:
@@ -223,17 +230,133 @@ async def rename_saved_session(saved_id: str, new_label: str) -> Optional[dict]:
                 if rows:
                     return rows[0]
 
-    # File fallback
-    data = _load_file()
-    entry = data.get(saved_id)
-    if entry:
-        entry["label"] = new_label
-        _save_file(data)
-    return entry
+    # SQLite fallback
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await db.execute("UPDATE saved_sessions SET label=? WHERE saved_id=?", (new_label, saved_id))
+        await db.commit()
+        cursor = await db.execute("SELECT * FROM saved_sessions WHERE saved_id=?", (saved_id,))
+        row = await cursor.fetchone()
+        return _row_to_session(row, cursor.description) if row else None
+
+
+async def upsert_user(user_tag: str, username: str) -> dict:
+    """Create or update a user record. Returns {user_tag, username, created_at}."""
+    now = int(time.time())
+
+    if _pg_enabled:
+        async with _pg_client() as client:
+            resp = await client.post(
+                "/users",
+                json={"user_tag": user_tag, "username": username, "created_at": now},
+                headers={"Prefer": "resolution=merge-duplicates,return=representation"},
+            )
+            if resp.status_code in (200, 201):
+                rows = resp.json()
+                if rows:
+                    return rows[0]
+
+    # SQLite fallback
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await db.execute(
+            """INSERT INTO users (user_tag, username, created_at) VALUES (?, ?, ?)
+               ON CONFLICT(user_tag) DO UPDATE SET username = excluded.username""",
+            (user_tag, username, now),
+        )
+        await db.commit()
+        cursor = await db.execute(
+            "SELECT user_tag, username, created_at FROM users WHERE user_tag=?", (user_tag,)
+        )
+        row = await cursor.fetchone()
+        return dict(row) if row else {"user_tag": user_tag, "username": username, "created_at": now}
+
+
+async def get_user(user_tag: str) -> Optional[dict]:
+    """Look up a user by tag. Returns dict or None."""
+    if _pg_enabled:
+        async with _pg_client() as client:
+            resp = await client.get(
+                "/users",
+                params={"user_tag": f"eq.{user_tag}", "limit": "1"},
+            )
+            if resp.status_code == 200:
+                rows = resp.json()
+                if rows:
+                    return rows[0]
+
+    # SQLite fallback
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            "SELECT user_tag, username, created_at FROM users WHERE user_tag=?", (user_tag,)
+        )
+        row = await cursor.fetchone()
+        return dict(row) if row else None
 
 
 async def init_db() -> None:
-    """Create the saved_sessions table if it doesn't exist (Supabase Postgres only)."""
+    """Initialise SQLite schema and migrate JSON data. Also init Supabase if configured."""
+
+    # ── SQLite: always initialise ──────────────────────────────────────────────
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""CREATE TABLE IF NOT EXISTS users (
+            user_tag TEXT PRIMARY KEY,
+            username TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        )""")
+        await db.execute("""CREATE TABLE IF NOT EXISTS saved_sessions (
+            saved_id TEXT PRIMARY KEY,
+            label TEXT NOT NULL DEFAULT '',
+            session_id TEXT NOT NULL,
+            scenario TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL DEFAULT '',
+            concept_slug TEXT NOT NULL DEFAULT '',
+            running_components TEXT NOT NULL DEFAULT '[]',
+            display_vus INTEGER NOT NULL DEFAULT 0,
+            user_tag TEXT NOT NULL,
+            saved_at INTEGER NOT NULL DEFAULT 0
+        )""")
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_ss_user_tag ON saved_sessions(user_tag)")
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_ss_user_concept ON saved_sessions(user_tag, concept_slug)")
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_ss_session_id ON saved_sessions(session_id)")
+        await db.commit()
+
+        # Migrate existing saved_sessions.json → SQLite
+        json_path = Path(__file__).parent / "saved_sessions.json"
+        if json_path.exists():
+            try:
+                with open(json_path) as f:
+                    old_data = json.load(f)
+                migrated = 0
+                for saved_id, entry in old_data.items():
+                    running_json = json.dumps(entry.get("running_components", []))
+                    await db.execute(
+                        """INSERT OR IGNORE INTO saved_sessions
+                           (saved_id, label, session_id, scenario, state, concept_slug,
+                            running_components, display_vus, user_tag, saved_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            saved_id,
+                            entry.get("label", ""),
+                            entry.get("session_id", ""),
+                            entry.get("scenario", ""),
+                            entry.get("state", ""),
+                            entry.get("concept_slug", ""),
+                            running_json,
+                            entry.get("display_vus", 0),
+                            entry.get("user_tag", ""),
+                            entry.get("saved_at", 0),
+                        ),
+                    )
+                    migrated += 1
+                await db.commit()
+                if migrated:
+                    logger.info("Migrated %d sessions from saved_sessions.json to SQLite", migrated)
+            except Exception as e:
+                logger.warning("JSON migration skipped: %s", e)
+
+    # ── Supabase: init if configured (unchanged) ───────────────────────────────
     if not _pg_enabled:
         return
 
