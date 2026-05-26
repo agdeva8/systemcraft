@@ -97,6 +97,13 @@ def _verify_session_ownership(session_id: str, user_tag: Optional[str]) -> None:
         raise HTTPException(status_code=403, detail="session does not belong to this user")
 
 
+# ── Health ─────────────────────────────────────────────────────────────────────
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
+
 # ── Catalog ────────────────────────────────────────────────────────────────────
 
 @app.get("/api/catalog")
@@ -186,8 +193,29 @@ MAX_CONCURRENT_SESSIONS = 1  # per-user concurrent session cap
 
 @app.post("/api/session/create")
 async def create_session(body: CreateSessionBody):
-    # Concurrent session cap per user
+    boot_state = body.boot_state or "state0_baseline"
+
+    # Concurrent session cap per user.
+    # If the same (user_tag, scenario, state) already exists, return it — idempotent
+    # so page refreshes during long boots don't create duplicate sessions.
     if body.user_tag:
+        for sid, info in session_manager._sessions.items():
+            if info.get("user_tag") != body.user_tag:
+                continue
+            # Same scenario+state → idempotent return
+            if info.get("scenario") == body.scenario and info.get("state") == boot_state:
+                return {
+                    "session_id": sid,
+                    "state": boot_state,
+                    "scenario": body.scenario,
+                    "concept_target": body.concept_target,
+                    "boot_time_ms": 0,
+                    "saved_id": None,
+                    "running_components": info.get("running_components", []),
+                    "addable_components": info.get("addable_components", []),
+                    "required_to_advance": info.get("required_to_advance", []),
+                }
+        # Different scenario/state — enforce cap
         active_count = sum(
             1 for info in session_manager._sessions.values()
             if info.get("user_tag") == body.user_tag
@@ -200,7 +228,6 @@ async def create_session(body: CreateSessionBody):
             )
 
     session_id = str(uuid.uuid4())
-    boot_state = body.boot_state or "state0_baseline"
     try:
         boot_time_ms = await session_manager.create_session(body.scenario, boot_state, session_id)
     except Exception as e:
@@ -431,7 +458,14 @@ async def metrics_stream(session_id: str):
                 backend = session_manager.backend
                 if backend:
                     app_port = await session_manager.get_container_port(session_id, "app", 8080)
-                    data = await mc.collect(backend, session_id, app_port)
+                    app_host = "localhost"
+                    if app_port is None:
+                        # Fly backend — app is in separate machine, reach via private IPv6
+                        fly_ip = getattr(backend, 'get_app_ip', lambda _: None)(session_id)
+                        if fly_ip:
+                            app_host = f"[{fly_ip}]"
+                            app_port = 8080
+                    data = await mc.collect(backend, session_id, app_port, app_host=app_host)
                 else:
                     data = {"error": "no backend", "ts": int(time.time() * 1000)}
                 # Always include current component state so frontend stays in sync
@@ -654,10 +688,10 @@ async def terminal_ws(websocket: WebSocket, session_id: str, service: str):
         return
 
     shell_map = {
-        "postgres": ["psql", "-U", "postgres", "-d", "urlshortener"],
+        "postgres": ["psql", "-U", "postgres", "-d", "urlshortener", "--single-line"],
         "redis": ["redis-cli"],
         "kafka": ["/bin/bash"],
-        "app": ["/usr/bin/zsh"],
+        "app": ["/bin/bash"],
     }
     shell_cmd = shell_map.get(service, ["/bin/sh"])
 
@@ -739,6 +773,7 @@ async def terminal_ws(websocket: WebSocket, session_id: str, service: str):
         return
 
     WS_PING_S = 15
+    exec_dead = asyncio.Event()
 
     async def read_from_exec():
         while True:
@@ -749,6 +784,7 @@ async def terminal_ws(websocket: WebSocket, session_id: str, service: str):
                 await websocket.send_bytes(data)
             except Exception:
                 break
+        exec_dead.set()
 
     async def ws_ping():
         while True:
@@ -763,11 +799,31 @@ async def terminal_ws(websocket: WebSocket, session_id: str, service: str):
 
     try:
         while True:
-            data = await websocket.receive_bytes()
-            try:
-                await exec_handle.send(data)
-            except Exception:
+            recv_task = asyncio.ensure_future(websocket.receive_bytes())
+            dead_task = asyncio.ensure_future(exec_dead.wait())
+            done, pending = await asyncio.wait(
+                {recv_task, dead_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for t in pending:
+                t.cancel()
+            if exec_dead.is_set():
+                try:
+                    await websocket.send_bytes(
+                        b"\r\n\x1b[90m--- container connection lost, reconnecting\xe2\x80\xa6 ---\x1b[0m\r\n"
+                    )
+                except Exception:
+                    pass
                 break
+            if recv_task in done:
+                try:
+                    data = recv_task.result()
+                except Exception:
+                    break
+                try:
+                    await exec_handle.send(data)
+                except Exception:
+                    break
     except WebSocketDisconnect:
         pass
     finally:
