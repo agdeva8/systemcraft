@@ -11,6 +11,7 @@ for orchestration.
 """
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -46,6 +47,8 @@ RPS_PER_VU = 15
 _INFRA_ROOT = Path(__file__).parent.parent / "infra"
 _SCENARIOS_ROOT = _INFRA_ROOT / "scenarios"
 _REGISTRY_PATH = _INFRA_ROOT / "component_registry.json"
+
+FLY_IMAGE_BASE = os.getenv("FLY_IMAGE_BASE", "")
 
 
 def _load_json(path: Path) -> dict:
@@ -128,7 +131,19 @@ class SessionManager:
         return _SCENARIOS_ROOT / scenario / state / "failure_spec.json"
 
     def _interpolate(self, value: str, session_id: str) -> str:
-        return value.replace("{session_id}", session_id)
+        value = value.replace("{session_id}", session_id)
+        value = value.replace("{session_id8}", session_id[:8])
+        if FLY_IMAGE_BASE:
+            session_id8 = session_id[:8]
+            app_name = f"sc-{session_id8}"
+            pg_hostname = f"sc-{session_id8}-postgres.{app_name}.internal"
+            redis_hostname = f"sc-{session_id8}-redis.{app_name}.internal"
+        else:
+            pg_hostname = "localhost"
+            redis_hostname = "localhost"
+        value = value.replace("{pg_hostname}", pg_hostname)
+        value = value.replace("{redis_hostname}", redis_hostname)
+        return value
 
     def _interpolate_env(self, env: dict, session_id: str) -> dict:
         return {k: self._interpolate(str(v), session_id) for k, v in env.items()}
@@ -142,16 +157,19 @@ class SessionManager:
     ) -> ComponentSpec:
         """Build a ComponentSpec from failure_spec.json + component_registry.json.
 
-        Supervisord model: all services run inside one container using the state
-        image from spec["image"]. Per-component env vars are merged at the session
-        level by the backend. No volumes or custom cmds — everything is baked into
-        the Docker image and managed by supervisord/init.sh.
+        Per-component images supported via machine_config[component][image] >
+        registry[component][image] > spec[image]. Per-component env vars are
+        merged at the session level by the backend.
         """
         machine_cfg = spec.get("machine_config", {}).get(component, {})
         reg_cfg = self._registry.get(component, {})
 
-        # All components use the state image — no per-component images
-        image = spec.get("image", "python:3.11-slim")
+        # Per-component image: machine_cfg > reg_cfg > spec-level fallback
+        image = machine_cfg.get("image") or reg_cfg.get("image") or spec.get("image", "python:3.11-slim")
+        if FLY_IMAGE_BASE and image.startswith("sc/"):
+            # sc/url-shortener:latest → registry.fly.io/sc-images:url-shortener-latest
+            image_name = image[3:].replace(":", "-")
+            image = FLY_IMAGE_BASE + ":" + image_name
 
         # Resource limits (only the first component's limits are used by backend)
         memory_mb = machine_cfg.get("memory_mb") or reg_cfg.get("memory_mb", 256)
@@ -201,7 +219,12 @@ class SessionManager:
 
         The base image (sc/url-shortener-base) is built first if missing,
         then the per-state Dockerfile is built on top.
+
+        Skipped when FLY_IMAGE_BASE is set — images are pre-pushed to registry.
         """
+        if FLY_IMAGE_BASE:
+            return spec.get("image", f"sc/{scenario}-{state}:latest")
+
         import subprocess
 
         # Determine image tags
@@ -369,55 +392,47 @@ class SessionManager:
         """Boot a new service inside the session container via supervisorctl."""
         info = self._sessions.get(session_id)
         if not info:
-            raise ValueError(f"Session {session_id} not found")
+            raise ValueError(f'Session {session_id} not found')
         if not self._backend:
-            raise RuntimeError("No backend loaded")
+            raise RuntimeError('No backend loaded')
 
-        spec = _load_json(self._spec_path(info["scenario"], info["state"]))
-        addable = spec["components"].get("addable", [])
+        spec = _load_json(self._spec_path(info['scenario'], info['state']))
+        addable = spec['components'].get('addable', [])
 
         if component not in addable:
             raise ValueError(
-                f"Component '{component}' is not addable in state '{info['state']}'. "
-                f"Addable: {addable}"
+                f'Component "{component}" is not addable in state "{info["state"]}". '
+                f'Addable: {addable}'
             )
 
         reg = self._registry.get(component)
         if not reg:
-            raise ValueError(f"Component '{component}' not found in component_registry.json")
+            raise ValueError(f'Component "{component}" not found in component_registry.json')
 
-        # Supervisord model: enable and start the service via exec
-        # 1. Place the supervisor program config for the service
-        # 2. Run supervisorctl update to load it
-        # 3. Run supervisorctl start to start it
+        # Build ComponentSpec and boot via backend (Fly: new machine; Docker: supervisorctl)
+        comp_spec = self._build_component_spec(session_id, component, spec)
+        await self._backend.add_component(session_id, comp_spec)
 
-        out = await self._run_in_container(session_id, ['supervisorctl', 'update'])
-        logger.debug('supervisorctl update in %s: %s', session_id[:8], out.strip())
-        await asyncio.sleep(0.5)
-        out = await self._run_in_container(session_id, ['supervisorctl', 'start', component])
-        logger.debug('supervisorctl start %s in %s: %s', component, session_id[:8], out.strip())
+        if component not in info['running_components']:
+            info['running_components'].append(component)
+        info['addable_components'] = [c for c in info['addable_components'] if c != component]
 
-        if component == 'redis':
-            for _ in range(20):
-                ping = await self._run_in_container(session_id, ['redis-cli', 'ping'])
-                if 'PONG' in ping:
-                    logger.info('redis ready in %s', session_id[:8])
-                    break
-                await asyncio.sleep(0.5)
-
-        if component not in info["running_components"]:
-            info["running_components"].append(component)
-        info["addable_components"] = [c for c in info["addable_components"] if c != component]
-
-        # Inject env var into app
-        env_key = reg.get("app_env_key")
-        env_template = reg.get("app_env_template", "")
+        # Inject env var into app component
+        env_key = reg.get('app_env_key')
+        env_template = reg.get('app_env_template', '')
         if env_key and env_template:
-            env_value = self._interpolate(env_template, session_id)
-            await self._backend.inject_env(session_id, "app", {env_key: env_value})
+            # Get direct IP (Fly: raw IPv6 in brackets, Docker: None -> use hostname)
+            comp_ip = await self._backend.get_component_ip(session_id, component)
+            if comp_ip:
+                hostname_placeholder = f'{{{component}_hostname}}'
+                env_value = env_template.replace(hostname_placeholder, comp_ip)
+            else:
+                env_value = self._interpolate(env_template, session_id)
+            await self._backend.inject_env(session_id, 'app', {env_key: env_value})
+            logger.info('Injected %s=%s into app for session %s', env_key, env_value, session_id[:8])
 
-        opens_file = reg.get("opens_file", "")
-        return {"component": component, "status": "running", "opens_file": opens_file}
+        opens_file = reg.get('opens_file', '')
+        return {'component': component, 'status': 'running', 'opens_file': opens_file}
 
     async def remove_component(self, session_id: str, component: str) -> None:
         """Stop and remove a single component."""
@@ -760,8 +775,8 @@ class SessionManager:
 
             try:
                 handle = await self._backend.exec_in_component(
-                    session_id, "session",
-                    ["tail", "-f", "/var/log/supervisor/app.log"],
+                    session_id, "app",
+                    ["sh", "-c", "if [ -f /var/log/app/app.log ]; then tail -f /var/log/app/app.log; else tail -f /var/log/supervisor/app.log; fi"],
                     tty=False,
                 )
             except Exception as exc:
@@ -809,6 +824,59 @@ class SessionManager:
             info["k6_reader_task"].cancel()
             info["k6_reader_task"] = None
 
+        actual_vus = min(max(1, virtual_users // VU_SCALE_FACTOR), MAX_ACTUAL_VUS) if virtual_users > 0 else 0
+        display_vus = virtual_users
+        estimated_rps = actual_vus * RPS_PER_VU
+
+        # --- Fly path: delegate to FlyBackend.set_k6_vus (k6 runs as Fly Machine) ---
+        if hasattr(self._backend, "set_k6_vus"):
+            if virtual_users == 0:
+                info["actual_vus"] = 0
+                info["display_vus"] = 0
+                info["k6_running"] = False
+                try:
+                    await self._backend.set_k6_vus(session_id, 0, "", {})
+                except Exception as e:
+                    logger.warning("set_k6_vus(0) failed: %s", e)
+                return {"ok": True, "actual_vus": 0, "display_vus": 0, "estimated_rps": 0}
+
+            state = info["state"]
+            scenario = info["scenario"]
+            script_path = _SCENARIOS_ROOT / scenario / state / "k6_script.js"
+            if not script_path.exists():
+                return {"ok": False, "error": f"k6 script not found: {script_path}"}
+
+            script_b64 = base64.b64encode(script_path.read_bytes()).decode()
+
+            try:
+                spec_data = _load_json(self._spec_path(scenario, state))
+                hot_key = (
+                    spec_data.get("machine_config", {})
+                    .get("app", {})
+                    .get("environment", {})
+                    .get("HOT_KEY", "")
+                )
+            except Exception:
+                hot_key = ""
+            env_overrides: dict = {"HOT_KEY": hot_key} if hot_key else {}
+
+            try:
+                await self._backend.set_k6_vus(session_id, estimated_rps, script_b64, env_overrides)
+                info["actual_vus"] = actual_vus
+                info["display_vus"] = display_vus
+                info["k6_running"] = True
+                info["k6_process"] = None
+                return {
+                    "ok": True,
+                    "actual_vus": actual_vus,
+                    "display_vus": display_vus,
+                    "estimated_rps": estimated_rps,
+                }
+            except Exception as e:
+                logger.error("set_k6_vus failed: %s", e)
+                return {"ok": False, "error": str(e)}
+
+        # --- Docker/subprocess path ---
         old_proc = info.get("k6_process")
         if old_proc and old_proc.returncode is None:
             try:
@@ -823,10 +891,6 @@ class SessionManager:
             info["display_vus"] = 0
             info["k6_running"] = False
             return {"ok": True, "actual_vus": 0, "display_vus": 0, "estimated_rps": 0}
-
-        actual_vus = min(max(1, virtual_users // VU_SCALE_FACTOR), MAX_ACTUAL_VUS)
-        display_vus = virtual_users
-        estimated_rps = actual_vus * RPS_PER_VU
 
         state = info["state"]
         scenario = info["scenario"]
