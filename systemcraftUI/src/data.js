@@ -3,77 +3,77 @@ export const SHELVES = [
     id: 'caching', title: 'Caching',
     sub: 'Read-path scaling — when one slow query melts the database',
     concepts: [
-      { slug: 'cache-aside', title: 'Cache-Aside Pattern', desc: 'App misses cache → reads DB → writes back. The default read pattern.', tier: 'T1', stack: ['redis', 'postgres'], scenario: 'url_shortener', state: 'state0_baseline', vehicle: 'URL Shortener' },
-      { slug: 'thundering-herd', title: 'Thundering Herd', desc: 'TTLs expire in lockstep. 500 requests slam Postgres at the same instant.', tier: 'T2', stack: ['redis', 'ttl-jitter'], scenario: 'url_shortener', state: 'state2_thundering_herd', vehicle: 'URL Shortener' },
-      { slug: 'hot-key', title: 'Hot Key Problem', desc: 'One viral key gets 80% of traffic. Redis CPU saturates a single core.', tier: 'T3', stack: ['redis', 'l1-cache'], scenario: 'url_shortener', state: 'state3_hotkey', vehicle: 'URL Shortener' },
-      { slug: 'connection-pool-exhaustion', title: 'Connection Pool Exhaustion', desc: 'max_connections saturated. Requests queue. CPU stays calm.', tier: 'T1', stack: ['postgres'], scenario: 'url_shortener', state: 'state0_baseline', vehicle: 'URL Shortener' },
+      { slug: 'cache-aside', title: 'Cache-Aside Pattern', desc: 'App misses cache → reads DB → writes back. The default read pattern.', tier: 'T1', stack: ['redis', 'postgres'], scenario: 'url_shortener', state: 'state0_baseline', vehicle: 'URL Shortener', enabled: true, disabledMsg: '' },
+      { slug: 'thundering-herd', title: 'Thundering Herd', desc: 'TTLs expire in lockstep. 500 requests slam Postgres at the same instant.', tier: 'T2', stack: ['redis', 'ttl-jitter'], scenario: 'url_shortener', state: 'state2_thundering_herd', vehicle: 'URL Shortener', enabled: true, disabledMsg: '' },
+      { slug: 'hot-key', title: 'Hot Key Problem', desc: 'One viral key gets 80% of traffic. Redis CPU saturates a single core.', tier: 'T3', stack: ['redis', 'l1-cache'], scenario: 'url_shortener', state: 'state3_hotkey', vehicle: 'URL Shortener', enabled: true, disabledMsg: '' },
+      { slug: 'connection-pool-exhaustion', title: 'Connection Pool Exhaustion', desc: 'max_connections saturated. Requests queue. CPU stays calm.', tier: 'T1', stack: ['postgres'], scenario: 'url_shortener', state: 'state0_baseline', vehicle: 'URL Shortener', enabled: true, disabledMsg: '' },
     ],
   },
   {
     id: 'writes', title: 'Write Scaling',
     sub: 'Decouple the hot path. Move heavy writes off the request thread.',
     concepts: [
-      { slug: 'async-queues', title: 'Async Queues', desc: 'Accept → enqueue → 202. Workers drain. Decouple latency from throughput.', tier: 'T1', stack: ['redis', 'queue'], scenario: 'write_scaling', state: 'state1_queue', vehicle: 'Pastebin' },
-      { slug: 'lsm-tree', title: 'LSM Tree & Compaction', desc: 'Memtable flush → SSTable → compaction I/O spike. The Cassandra story.', tier: 'T2', stack: ['cassandra'], scenario: 'write_scaling', state: 'state2_cassandra', vehicle: 'Pastebin' },
-      { slug: 'backpressure', title: 'Backpressure', desc: 'Queue fills past threshold. Producer slows. The system stays alive.', tier: 'T3', stack: ['queues'], scenario: 'write_scaling', state: 'state3_backpressure', vehicle: 'Pastebin' },
-      { slug: 'fan-out-on-write', title: 'Fan-out on Write vs Read', desc: 'Pre-push to N inboxes vs pull at read time. Latency vs storage tradeoff.', tier: 'T2', stack: ['redis'], scenario: 'fan_out', state: 'state0_baseline', vehicle: 'Notifications' },
+      { slug: 'async-queues', title: 'Async Queues', desc: 'Accept → enqueue → 202. Workers drain. Decouple latency from throughput.', tier: 'T1', stack: ['redis', 'queue'], scenario: 'write_scaling', state: 'state1_queue', vehicle: 'Pastebin', enabled: false, disabledMsg: 'Coming soon' },
+      { slug: 'lsm-tree', title: 'LSM Tree & Compaction', desc: 'Memtable flush → SSTable → compaction I/O spike. The Cassandra story.', tier: 'T2', stack: ['cassandra'], scenario: 'write_scaling', state: 'state2_cassandra', vehicle: 'Pastebin', enabled: false, disabledMsg: 'Coming soon' },
+      { slug: 'backpressure', title: 'Backpressure', desc: 'Queue fills past threshold. Producer slows. The system stays alive.', tier: 'T3', stack: ['queues'], scenario: 'write_scaling', state: 'state3_backpressure', vehicle: 'Pastebin', enabled: false, disabledMsg: 'Coming soon' },
+      { slug: 'fan-out-on-write', title: 'Fan-out on Write vs Read', desc: 'Pre-push to N inboxes vs pull at read time. Latency vs storage tradeoff.', tier: 'T2', stack: ['redis'], scenario: 'fan_out', state: 'state0_baseline', vehicle: 'Notifications', enabled: false, disabledMsg: 'Coming soon' },
     ],
   },
   {
     id: 'rate-limiting', title: 'Rate Limiting',
     sub: 'Atomic counters, sliding windows, distributed coordination.',
     concepts: [
-      { slug: 'token-bucket', title: 'Token Bucket', desc: 'Atomic DECR + TTL. Smooth bursty clients without blocking sustained load.', tier: 'T1', stack: ['redis'], scenario: 'rate_limiting', state: 'state1_token_bucket', vehicle: 'API Gateway' },
-      { slug: 'sliding-window', title: 'Sliding Window', desc: 'Sorted set of timestamps. No fixed-window edge artifacts.', tier: 'T2', stack: ['redis'], scenario: 'rate_limiting', state: 'state2_sliding_window', vehicle: 'API Gateway' },
-      { slug: 'distributed-rate-limiting', title: 'Distributed Rate Limiting', desc: 'Multiple gateway nodes. Lua script for atomic check-and-decrement.', tier: 'T3', stack: ['redis', 'lua'], scenario: 'rate_limiting', state: 'state3_distributed', vehicle: 'API Gateway' },
+      { slug: 'token-bucket', title: 'Token Bucket', desc: 'Atomic DECR + TTL. Smooth bursty clients without blocking sustained load.', tier: 'T1', stack: ['redis'], scenario: 'rate_limiting', state: 'state1_token_bucket', vehicle: 'API Gateway', enabled: false, disabledMsg: 'Coming soon' },
+      { slug: 'sliding-window', title: 'Sliding Window', desc: 'Sorted set of timestamps. No fixed-window edge artifacts.', tier: 'T2', stack: ['redis'], scenario: 'rate_limiting', state: 'state2_sliding_window', vehicle: 'API Gateway', enabled: false, disabledMsg: 'Coming soon' },
+      { slug: 'distributed-rate-limiting', title: 'Distributed Rate Limiting', desc: 'Multiple gateway nodes. Lua script for atomic check-and-decrement.', tier: 'T3', stack: ['redis', 'lua'], scenario: 'rate_limiting', state: 'state3_distributed', vehicle: 'API Gateway', enabled: false, disabledMsg: 'Coming soon' },
     ],
   },
   {
     id: 'stream', title: 'Stream Processing',
     sub: 'Partitions, consumer groups, offset management.',
     concepts: [
-      { slug: 'kafka-partitions', title: 'Kafka Partitions', desc: 'Consumer groups divide partitions. Parallelism = partition count ceiling.', tier: 'T1', stack: ['kafka'], scenario: 'stream_proc', state: 'state0_baseline', vehicle: 'Analytics Pipeline' },
-      { slug: 'at-least-once-delivery', title: 'At-Least-Once Delivery', desc: 'Retries duplicate messages. Idempotency keys downstream.', tier: 'T2', stack: ['kafka'], scenario: 'stream_proc', state: 'state2_at_least_once', vehicle: 'Analytics Pipeline' },
-      { slug: 'offset-management', title: 'Consumer Lag', desc: 'Lag spikes during partition rebalance. Slow consumers fall behind.', tier: 'T3', stack: ['kafka'], scenario: 'stream_proc', state: 'state3_consumer_lag', vehicle: 'Analytics Pipeline' },
+      { slug: 'kafka-partitions', title: 'Kafka Partitions', desc: 'Consumer groups divide partitions. Parallelism = partition count ceiling.', tier: 'T1', stack: ['kafka'], scenario: 'stream_proc', state: 'state0_baseline', vehicle: 'Analytics Pipeline', enabled: false, disabledMsg: 'Coming soon' },
+      { slug: 'at-least-once-delivery', title: 'At-Least-Once Delivery', desc: 'Retries duplicate messages. Idempotency keys downstream.', tier: 'T2', stack: ['kafka'], scenario: 'stream_proc', state: 'state2_at_least_once', vehicle: 'Analytics Pipeline', enabled: false, disabledMsg: 'Coming soon' },
+      { slug: 'offset-management', title: 'Consumer Lag', desc: 'Lag spikes during partition rebalance. Slow consumers fall behind.', tier: 'T3', stack: ['kafka'], scenario: 'stream_proc', state: 'state3_consumer_lag', vehicle: 'Analytics Pipeline', enabled: false, disabledMsg: 'Coming soon' },
     ],
   },
   {
     id: 'search', title: 'Search',
     sub: 'Inverted indexes, relevance scoring, refresh lag.',
     concepts: [
-      { slug: 'inverted-index', title: 'Inverted Index', desc: 'Terms map to doc IDs. Refresh interval = write-to-read delay.', tier: 'T1', stack: ['elasticsearch'], scenario: 'search', state: 'state1_es_basic', vehicle: 'Job Board' },
-      { slug: 'relevance-scoring', title: 'Relevance Scoring (BM25)', desc: 'TF-IDF weighting determines result order. Tune for your domain.', tier: 'T2', stack: ['elasticsearch'], scenario: 'search', state: 'state2_scoring', vehicle: 'Job Board' },
-      { slug: 'shard-routing', title: 'Shard Routing & Hot Spots', desc: 'Uneven key distribution overloads specific shards.', tier: 'T3', stack: ['elasticsearch'], scenario: 'search', state: 'state3_shard_routing', vehicle: 'Job Board' },
+      { slug: 'inverted-index', title: 'Inverted Index', desc: 'Terms map to doc IDs. Refresh interval = write-to-read delay.', tier: 'T1', stack: ['elasticsearch'], scenario: 'search', state: 'state1_es_basic', vehicle: 'Job Board', enabled: false, disabledMsg: 'Coming soon' },
+      { slug: 'relevance-scoring', title: 'Relevance Scoring (BM25)', desc: 'TF-IDF weighting determines result order. Tune for your domain.', tier: 'T2', stack: ['elasticsearch'], scenario: 'search', state: 'state2_scoring', vehicle: 'Job Board', enabled: false, disabledMsg: 'Coming soon' },
+      { slug: 'shard-routing', title: 'Shard Routing & Hot Spots', desc: 'Uneven key distribution overloads specific shards.', tier: 'T3', stack: ['elasticsearch'], scenario: 'search', state: 'state3_shard_routing', vehicle: 'Job Board', enabled: false, disabledMsg: 'Coming soon' },
     ],
   },
   {
     id: 'consistency', title: 'Consistency',
     sub: 'Distributed transactions when atomicity matters.',
     concepts: [
-      { slug: 'two-phase-commit', title: 'Two-Phase Commit', desc: 'Coordinator + prepare + commit. Blocks indefinitely on coordinator failure.', tier: 'T1', stack: ['postgres'], scenario: 'consistency', state: 'state1_2pc', vehicle: 'Bank Transfer' },
-      { slug: 'saga-pattern', title: 'Saga Pattern', desc: 'Local transactions + compensating rollbacks. No global lock.', tier: 'T2', stack: ['postgres'], scenario: 'consistency', state: 'state2_saga', vehicle: 'Bank Transfer' },
-      { slug: 'idempotency-keys', title: 'Idempotency Keys', desc: 'Server dedupes by client-supplied key. Safe retries.', tier: 'T3', stack: ['api'], scenario: 'consistency', state: 'state3_idempotency', vehicle: 'Bank Transfer' },
+      { slug: 'two-phase-commit', title: 'Two-Phase Commit', desc: 'Coordinator + prepare + commit. Blocks indefinitely on coordinator failure.', tier: 'T1', stack: ['postgres'], scenario: 'consistency', state: 'state1_2pc', vehicle: 'Bank Transfer', enabled: false, disabledMsg: 'Coming soon' },
+      { slug: 'saga-pattern', title: 'Saga Pattern', desc: 'Local transactions + compensating rollbacks. No global lock.', tier: 'T2', stack: ['postgres'], scenario: 'consistency', state: 'state2_saga', vehicle: 'Bank Transfer', enabled: false, disabledMsg: 'Coming soon' },
+      { slug: 'idempotency-keys', title: 'Idempotency Keys', desc: 'Server dedupes by client-supplied key. Safe retries.', tier: 'T3', stack: ['api'], scenario: 'consistency', state: 'state3_idempotency', vehicle: 'Bank Transfer', enabled: false, disabledMsg: 'Coming soon' },
     ],
   },
   {
     id: 'storage', title: 'Storage at Scale',
     sub: 'Get the blob off your application server.',
     concepts: [
-      { slug: 'presigned-urls', title: 'Presigned URLs', desc: 'Client uploads direct to S3. App server never touches the blob.', tier: 'T1', stack: ['s3'], scenario: 'blob_store', state: 'state1_presigned', vehicle: 'Blob Store' },
-      { slug: 'multipart-upload', title: 'Multipart Upload', desc: 'Split → parallel parts → server assembles. Resumable.', tier: 'T2', stack: ['s3'], scenario: 'blob_store', state: 'state2_multipart', vehicle: 'Blob Store' },
+      { slug: 'presigned-urls', title: 'Presigned URLs', desc: 'Client uploads direct to S3. App server never touches the blob.', tier: 'T1', stack: ['s3'], scenario: 'blob_store', state: 'state1_presigned', vehicle: 'Blob Store', enabled: false, disabledMsg: 'Coming soon' },
+      { slug: 'multipart-upload', title: 'Multipart Upload', desc: 'Split → parallel parts → server assembles. Resumable.', tier: 'T2', stack: ['s3'], scenario: 'blob_store', state: 'state2_multipart', vehicle: 'Blob Store', enabled: false, disabledMsg: 'Coming soon' },
     ],
   },
 ]
 
 export const SCENARIOS = [
-  { num: '01', id: 'url_shortener', name: 'URL Shortener', vehicle: 'Read-heavy caching patterns under viral traffic', stack: ['postgres', 'redis'], states: 4, target: 'cache-aside' },
-  { num: '02', id: 'write_scaling', name: 'Pastebin / File Upload', vehicle: 'Write-heavy scaling — async queues, LSM trees, backpressure', stack: ['postgres', 'redis', 'cassandra'], states: 4, target: 'async-queues' },
-  { num: '03', id: 'fan_out', name: 'Notifications / Twitter', vehicle: 'Fan-out trade-offs and eventual consistency', stack: ['postgres', 'redis'], states: 3, target: 'fan-out-on-write' },
-  { num: '04', id: 'rate_limiting', name: 'API Gateway', vehicle: 'Rate limiting — token bucket, sliding window, distributed', stack: ['redis'], states: 4, target: 'token-bucket' },
-  { num: '05', id: 'blob_store', name: 'S3-like Blob Store', vehicle: 'Storage at scale — presigned URLs, multipart, CDN', stack: ['s3', 'postgres'], states: 4, target: 'presigned-urls' },
-  { num: '06', id: 'stream_proc', name: 'Analytics Pipeline', vehicle: 'Stream processing — Kafka partitions, consumers, offsets', stack: ['kafka', 'postgres'], states: 4, target: 'kafka-partitions' },
-  { num: '07', id: 'search', name: 'Job Board', vehicle: 'Search — inverted index, BM25 scoring, shard routing', stack: ['elasticsearch', 'postgres'], states: 4, target: 'inverted-index' },
-  { num: '08', id: 'consistency', name: 'Bank Transfer', vehicle: 'Distributed consistency — 2PC, sagas, idempotency', stack: ['postgres'], states: 3, target: 'two-phase-commit' },
+  { num: '01', id: 'url_shortener', name: 'URL Shortener', vehicle: 'Read-heavy caching patterns under viral traffic', stack: ['postgres', 'redis'], states: 4, target: 'cache-aside', enabled: true, disabledMsg: '' },
+  { num: '02', id: 'write_scaling', name: 'Pastebin / File Upload', vehicle: 'Write-heavy scaling — async queues, LSM trees, backpressure', stack: ['postgres', 'redis', 'cassandra'], states: 4, target: 'async-queues', enabled: false, disabledMsg: 'Coming soon' },
+  { num: '03', id: 'fan_out', name: 'Notifications / Twitter', vehicle: 'Fan-out trade-offs and eventual consistency', stack: ['postgres', 'redis'], states: 3, target: 'fan-out-on-write', enabled: false, disabledMsg: 'Coming soon' },
+  { num: '04', id: 'rate_limiting', name: 'API Gateway', vehicle: 'Rate limiting — token bucket, sliding window, distributed', stack: ['redis'], states: 4, target: 'token-bucket', enabled: false, disabledMsg: 'Coming soon' },
+  { num: '05', id: 'blob_store', name: 'S3-like Blob Store', vehicle: 'Storage at scale — presigned URLs, multipart, CDN', stack: ['s3', 'postgres'], states: 4, target: 'presigned-urls', enabled: false, disabledMsg: 'Coming soon' },
+  { num: '06', id: 'stream_proc', name: 'Analytics Pipeline', vehicle: 'Stream processing — Kafka partitions, consumers, offsets', stack: ['kafka', 'postgres'], states: 4, target: 'kafka-partitions', enabled: false, disabledMsg: 'Coming soon' },
+  { num: '07', id: 'search', name: 'Job Board', vehicle: 'Search — inverted index, BM25 scoring, shard routing', stack: ['elasticsearch', 'postgres'], states: 4, target: 'inverted-index', enabled: false, disabledMsg: 'Coming soon' },
+  { num: '08', id: 'consistency', name: 'Bank Transfer', vehicle: 'Distributed consistency — 2PC, sagas, idempotency', stack: ['postgres'], states: 3, target: 'two-phase-commit', enabled: false, disabledMsg: 'Coming soon' },
 ]
 
 export const TECHNOLOGIES = [
@@ -91,6 +91,8 @@ export const TECHNOLOGIES = [
     concepts: ['cache-aside', 'thundering-herd', 'hot-key', 'token-bucket', 'sliding-window', 'fan-out-on-write'],
     launchSlug: 'cache-aside',
     scenario: 'url_shortener',
+    enabled: true,
+    disabledMsg: '',
   },
   {
     id: 'kafka',
@@ -106,6 +108,8 @@ export const TECHNOLOGIES = [
     concepts: ['kafka-partitions', 'at-least-once-delivery', 'offset-management'],
     launchSlug: 'kafka-partitions',
     scenario: 'stream_proc',
+    enabled: false,
+    disabledMsg: 'Coming soon',
   },
   {
     id: 'postgres',
@@ -121,6 +125,8 @@ export const TECHNOLOGIES = [
     concepts: ['connection-pool-exhaustion', 'two-phase-commit', 'saga-pattern', 'idempotency-keys'],
     launchSlug: 'connection-pool-exhaustion',
     scenario: 'url_shortener',
+    enabled: true,
+    disabledMsg: '',
   },
   {
     id: 'cassandra',
@@ -136,6 +142,8 @@ export const TECHNOLOGIES = [
     concepts: ['lsm-tree', 'backpressure'],
     launchSlug: 'lsm-tree',
     scenario: 'write_scaling',
+    enabled: false,
+    disabledMsg: 'Coming soon',
   },
   {
     id: 'elasticsearch',
@@ -151,6 +159,8 @@ export const TECHNOLOGIES = [
     concepts: ['inverted-index', 'relevance-scoring', 'shard-routing'],
     launchSlug: 'inverted-index',
     scenario: 'search',
+    enabled: false,
+    disabledMsg: 'Coming soon',
   },
   {
     id: 'flink',
@@ -166,6 +176,8 @@ export const TECHNOLOGIES = [
     concepts: ['at-least-once-delivery', 'offset-management', 'kafka-partitions'],
     launchSlug: 'at-least-once-delivery',
     scenario: 'stream_proc',
+    enabled: false,
+    disabledMsg: 'Coming soon',
   },
   {
     id: 's3',
@@ -181,6 +193,8 @@ export const TECHNOLOGIES = [
     concepts: ['presigned-urls', 'multipart-upload'],
     launchSlug: 'presigned-urls',
     scenario: 'blob_store',
+    enabled: false,
+    disabledMsg: 'Coming soon',
   },
 ]
 

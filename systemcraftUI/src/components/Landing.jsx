@@ -41,18 +41,21 @@ function TechTag({ tag }) {
 
 function ConceptCard({ c, onLaunch }) {
   const tier = TIER_INFO[c.tier]
-  return (
+  const disabled = c.enabled === false
+
+  const card = (
     <Box
       component="button"
-      onClick={() => onLaunch(c)}
+      onClick={disabled ? undefined : () => onLaunch(c)}
       sx={{
         textAlign: 'left', background: C.bg1,
         border: `1px solid ${C.line1}`, borderRadius: 2,
-        p: 2, cursor: 'pointer',
+        p: 2, cursor: disabled ? 'not-allowed' : 'pointer',
+        opacity: disabled ? 0.45 : 1,
         transition: 'border-color 0.15s, background 0.15s',
-        '&:hover': { background: C.bg2, borderColor: C.accentLine },
+        '&:hover': disabled ? undefined : { background: C.bg2, borderColor: C.accentLine },
         display: 'flex', flexDirection: 'column', gap: 0.75,
-        height: '100%', // uniform card height
+        height: '100%',
       }}
     >
       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -66,7 +69,11 @@ function ConceptCard({ c, onLaunch }) {
             {c.tier}
           </Box>
         </Tooltip>
-        <Box sx={{ fontFamily: '"JetBrains Mono", monospace', fontSize: '0.625rem', color: C.ink4 }}>→</Box>
+        {disabled ? (
+          <Box sx={{ fontFamily: '"JetBrains Mono", monospace', fontSize: '0.625rem', color: C.ink4 }}>Soon</Box>
+        ) : (
+          <Box sx={{ fontFamily: '"JetBrains Mono", monospace', fontSize: '0.625rem', color: C.ink4 }}>→</Box>
+        )}
       </Box>
       <Box sx={{ fontSize: '0.9375rem', fontWeight: 500, color: C.ink1, lineHeight: 1.3 }}>{c.title}</Box>
       <Box sx={{ fontSize: '0.8125rem', color: C.ink3, lineHeight: 1.55, flex: 1, display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{c.desc}</Box>
@@ -75,17 +82,24 @@ function ConceptCard({ c, onLaunch }) {
       </Box>
     </Box>
   )
+
+  return disabled ? (
+    <Tooltip title={c.disabledMsg} placement="top">{card}</Tooltip>
+  ) : card
 }
 
 function TechCard({ tech, onLaunch }) {
   const concept = STATIC_ALL_CONCEPTS.find(c => c.slug === tech.launchSlug)
-  return (
+  const disabled = tech.enabled === false
+
+  const card = (
     <Box sx={{
       background: C.bg1, border: `1px solid ${C.line1}`, borderRadius: 2,
       p: 2.5, display: 'flex', flexDirection: 'column', gap: 2,
       transition: 'border-color 0.15s',
-      '&:hover': { borderColor: tech.color + '55' },
+      '&:hover': disabled ? undefined : { borderColor: tech.color + '55' },
       height: '100%',
+      opacity: disabled ? 0.45 : 1,
     }}>
       <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.5 }}>
         <Box sx={{
@@ -124,22 +138,27 @@ function TechCard({ tech, onLaunch }) {
 
       <Box
         component="button"
-        onClick={() => concept && onLaunch(concept)}
+        onClick={disabled ? undefined : () => concept && onLaunch(concept)}
         sx={{
           mt: 'auto',
           fontFamily: '"JetBrains Mono", monospace', fontSize: '0.6875rem',
-          color: tech.color,
-          background: tech.color + '14', border: `1px solid ${tech.color}33`,
+          color: disabled ? C.ink4 : tech.color,
+          background: disabled ? C.bg2 : tech.color + '14',
+          border: `1px solid ${disabled ? C.line1 : tech.color + '33'}`,
           borderRadius: 1, px: 2, py: 1,
-          cursor: 'pointer', textAlign: 'center',
+          cursor: disabled ? 'not-allowed' : 'pointer', textAlign: 'center',
           transition: 'background 0.15s',
-          '&:hover': { background: tech.color + '26' },
+          '&:hover': disabled ? undefined : { background: tech.color + '26' },
         }}
       >
         Practice → {tech.concepts.length} concept{tech.concepts.length !== 1 ? 's' : ''}
       </Box>
     </Box>
   )
+
+  return disabled ? (
+    <Tooltip title={tech.disabledMsg} placement="top">{card}</Tooltip>
+  ) : card
 }
 
 export default function Landing({ onLaunch, catalog }) {
@@ -331,30 +350,43 @@ export default function Landing({ onLaunch, catalog }) {
             }}>
               <span>#</span><span>Scenario</span><span>Vehicle</span><span>Stack</span><span style={{ textAlign: 'right' }}>States</span>
             </Box>
-            {SCENARIOS.map(sc => (
-              <Box
-                key={sc.id}
-                component="button"
-                onClick={() => onLaunch({ scenario: sc.id, slug: sc.target, title: sc.name, vehicle: sc.vehicle, state: 'state0_baseline', tier: 'T1', stack: sc.stack })}
-                sx={{
-                  width: '100%', textAlign: 'left',
-                  display: 'grid', gridTemplateColumns: { xs: '1fr', md: '56px 1.4fr 1.8fr 1fr 80px' },
-                  gap: 1, px: 2.5, py: 2,
-                  borderBottom: `1px solid ${C.line1}`, '&:last-child': { borderBottom: 'none' },
-                  cursor: 'pointer', background: 'transparent',
-                  transition: 'background 0.15s', '&:hover': { background: C.bg2 },
-                  alignItems: 'center',
-                }}
-              >
-                <Box sx={{ fontFamily: '"JetBrains Mono", monospace', fontSize: '0.75rem', color: C.ink4 }}>{sc.num}</Box>
-                <Box sx={{ fontSize: '0.9375rem', fontWeight: 500, color: C.ink1 }}>{sc.name}</Box>
-                <Box sx={{ fontSize: '0.8125rem', color: C.ink3 }}>{sc.vehicle}</Box>
-                <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
-                  {sc.stack.map(s => <TechTag key={s} tag={s} />)}
+            {SCENARIOS.map(sc => {
+              const disabled = sc.enabled === false
+              const row = (
+                <Box
+                  component="button"
+                  onClick={disabled ? undefined : () => onLaunch({ scenario: sc.id, slug: sc.target, title: sc.name, vehicle: sc.vehicle, state: 'state0_baseline', tier: 'T1', stack: sc.stack })}
+                  sx={{
+                    width: '100%', textAlign: 'left',
+                    display: 'grid', gridTemplateColumns: { xs: '1fr', md: '56px 1.4fr 1.8fr 1fr 80px' },
+                    gap: 1, px: 2.5, py: 2,
+                    borderBottom: `1px solid ${C.line1}`, '&:last-child': { borderBottom: 'none' },
+                    cursor: disabled ? 'not-allowed' : 'pointer',
+                    opacity: disabled ? 0.45 : 1,
+                    background: 'transparent',
+                    transition: 'background 0.15s',
+                    '&:hover': disabled ? undefined : { background: C.bg2 },
+                    alignItems: 'center',
+                  }}
+                >
+                  <Box sx={{ fontFamily: '"JetBrains Mono", monospace', fontSize: '0.75rem', color: C.ink4 }}>{sc.num}</Box>
+                  <Box sx={{ fontSize: '0.9375rem', fontWeight: 500, color: C.ink1 }}>{sc.name}</Box>
+                  <Box sx={{ fontSize: '0.8125rem', color: C.ink3 }}>{sc.vehicle}</Box>
+                  <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
+                    {sc.stack.map(s => <TechTag key={s} tag={s} />)}
+                  </Box>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, justifyContent: { md: 'flex-end' } }}>
+                    <Box sx={{ fontFamily: '"JetBrains Mono", monospace', fontSize: '0.75rem', color: C.ink3 }}>{sc.states} states</Box>
+                    {disabled && (
+                      <Chip label="Coming soon" size="small" sx={{ fontFamily: '"JetBrains Mono", monospace', fontSize: '0.5625rem', height: 20, color: C.ink4, bgcolor: C.bg2, border: `1px solid ${C.line1}` }} />
+                    )}
+                  </Box>
                 </Box>
-                <Box sx={{ fontFamily: '"JetBrains Mono", monospace', fontSize: '0.75rem', color: C.ink3, textAlign: { md: 'right' } }}>{sc.states} states</Box>
-              </Box>
-            ))}
+              )
+              return disabled ? (
+                <Tooltip key={sc.id} title={sc.disabledMsg} placement="top">{row}</Tooltip>
+              ) : row
+            })}
           </Box>
         )}
 
