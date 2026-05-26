@@ -96,8 +96,9 @@ async def _read_cpu(backend, session_id: str, component: str) -> Optional[float]
     return round(max(0.0, min(cpu_pct, 100.0)), 1)
 
 
-async def collect(backend, session_id: str, app_port: Optional[int] = None) -> dict:
-    """Collect metrics from the app container via its /metrics endpoint."""
+async def collect(backend, session_id: str, app_port: Optional[int] = None, app_host: str = "localhost") -> dict:
+    """Collect metrics from the app container via its /metrics endpoint.
+    app_host defaults to localhost (Docker). On Fly, pass the app's private IPv6."""
     ts = int(time.time() * 1000)
     now = time.time()
 
@@ -122,7 +123,7 @@ async def collect(backend, session_id: str, app_port: Optional[int] = None) -> d
     for attempt in range(3):
         try:
             async with httpx.AsyncClient(timeout=3.0) as client:
-                resp = await client.get(f"http://localhost:{app_port}/metrics")
+                resp = await client.get(f"http://{app_host}:{app_port}/metrics")
                 raw = resp.text
             break
         except Exception:
