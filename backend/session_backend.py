@@ -35,6 +35,7 @@ class ComponentSpec:
     name: str
     image: str
     cmd: Optional[list[str]] = None
+    entrypoint: Optional[list[str]] = None
     env: dict[str, str] = field(default_factory=dict)
     memory_mb: int = 256
     cpus: float = 0.25
@@ -249,4 +250,15 @@ class SessionBackend(Protocol):
         internal_port: int,
     ) -> Optional[int]:
         """Return the host-mapped port for a container's internal port."""
+        ...
+
+    async def get_component_ip(
+        self,
+        session_id: str,
+        component: str,
+    ) -> Optional[str]:
+        """Return the network address to reach this component from other components.
+        Returns None if hostname-based routing should be used.
+        For Fly: returns raw IPv6 wrapped in brackets, e.g. \"[fdaa::1]\".
+        """
         ...

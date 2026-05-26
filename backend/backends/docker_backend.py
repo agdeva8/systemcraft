@@ -718,6 +718,9 @@ print('Updated /etc/app_env:', list(additions.keys()))
                 pass
         return None
 
+    async def get_component_ip(self, session_id: str, component: str) -> Optional[str]:
+        return None  # Docker uses hostname routing
+
     # ------------------------------------------------------------------
     # Container creation (internal)
     # ------------------------------------------------------------------
