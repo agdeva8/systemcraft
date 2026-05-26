@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { Box } from '@mui/material'
 import { C } from '../theme'
-import { listSavedSessions, resumeSession, deleteSavedSession } from '../lib/api'
+import { listSavedSessions, resumeSession, deleteSavedSession, renameSavedSession } from '../lib/api'
 
 function timeAgo(unixSec) {
   const diff = Math.floor((Date.now() / 1000) - unixSec)
@@ -10,10 +10,12 @@ function timeAgo(unixSec) {
   return Math.floor(diff / 86400) + 'd ago'
 }
 
-export default function SessionManager({ userTag, username, currentSessionId, currentLabel, onSave, onNewSession, onClose }) {
+export default function SessionManager({ userTag, username, currentSessionId, currentConceptSlug, currentLabel, onSave, onNewSession, onClose }) {
   const [sessions, setSessions] = useState([])
   const [loading, setLoading] = useState(true)
   const [saved, setSaved] = useState(false)
+  const [editingId, setEditingId] = useState(null)
+  const [editLabel, setEditLabel] = useState('')
 
   useEffect(() => {
     listSavedSessions(userTag)
@@ -48,7 +50,23 @@ export default function SessionManager({ userTag, username, currentSessionId, cu
     } catch {}
   }, [])
 
+  const handleRenameStart = (s) => {
+    setEditingId(s.saved_id)
+    setEditLabel(s.label || s.concept_slug || '')
+  }
+  const handleRenameCommit = useCallback(async (savedId) => {
+    try {
+      await renameSavedSession(savedId, editLabel)
+      setSessions(prev => prev.map(x => x.saved_id === savedId ? { ...x, label: editLabel } : x))
+    } catch {}
+    setEditingId(null)
+  }, [editLabel])
+
   const filtered = sessions.filter(s => s.session_id !== currentSessionId)
+  const conceptSessions = currentConceptSlug
+    ? sessions.filter(s => s.concept_slug === currentConceptSlug)
+    : sessions
+  const atCap = conceptSessions.length >= 5
 
   return (
     <Box sx={{
@@ -144,9 +162,30 @@ export default function SessionManager({ userTag, username, currentSessionId, cu
                   '&:hover': { bgcolor: C.bg2 },
                 }}
               >
-                <Box sx={{ fontFamily: '"JetBrains Mono", monospace', fontSize: '0.5625rem', fontWeight: 600, color: C.ink1 }}>
-                  {s.concept_slug || s.label}
-                </Box>
+                {editingId === s.saved_id ? (
+                  <Box
+                    component="input"
+                    value={editLabel}
+                    autoFocus
+                    onChange={e => setEditLabel(e.target.value)}
+                    onBlur={() => handleRenameCommit(s.saved_id)}
+                    onKeyDown={e => { if (e.key === 'Enter') handleRenameCommit(s.saved_id); if (e.key === 'Escape') setEditingId(null) }}
+                    onClick={e => e.stopPropagation()}
+                    sx={{
+                      fontFamily: '"JetBrains Mono", monospace', fontSize: '0.5625rem', fontWeight: 600,
+                      color: C.ink1, bgcolor: C.bg3, border: `1px solid ${C.accentLine}`,
+                      borderRadius: 0.5, px: 0.5, py: 0.125, width: '100%', outline: 'none',
+                    }}
+                  />
+                ) : (
+                  <Box
+                    onDoubleClick={() => handleRenameStart(s)}
+                    title="Double-click to rename"
+                    sx={{ fontFamily: '"JetBrains Mono", monospace', fontSize: '0.5625rem', fontWeight: 600, color: C.ink1, cursor: 'text' }}
+                  >
+                    {s.label || s.concept_slug}
+                  </Box>
+                )}
                 <Box sx={{ fontFamily: '"JetBrains Mono", monospace', fontSize: '0.5625rem', color: C.ink3, mt: 0.125 }}>
                   {s.scenario} / {s.state}
                 </Box>
@@ -171,19 +210,29 @@ export default function SessionManager({ userTag, username, currentSessionId, cu
       </Box>
 
       <Box sx={{ px: 2, py: 1.5, borderTop: '1px solid ' + C.line1 }}>
-        <Box
-          component="button"
-          onClick={onNewSession}
-          sx={{
-            display: 'block', width: '100%', py: 0.75,
-            fontFamily: '"JetBrains Mono", monospace', fontSize: '0.5625rem', fontWeight: 700,
-            color: C.accent, bgcolor: C.accentSoft,
-            border: '1px solid ' + C.accentLine, borderRadius: 1, cursor: 'pointer',
-            '&:hover': { bgcolor: C.accent, color: C.bg0 },
-          }}
-        >
-          + New session
-        </Box>
+        {atCap ? (
+          <Box sx={{
+            fontFamily: '"JetBrains Mono", monospace', fontSize: '0.5625rem',
+            color: C.ink4, textAlign: 'center', py: 0.75,
+            border: '1px solid ' + C.line2, borderRadius: 1, bgcolor: C.bg2,
+          }}>
+            5/5 sessions — delete one to free a slot
+          </Box>
+        ) : (
+          <Box
+            component="button"
+            onClick={onNewSession}
+            sx={{
+              display: 'block', width: '100%', py: 0.75,
+              fontFamily: '"JetBrains Mono", monospace', fontSize: '0.5625rem', fontWeight: 700,
+              color: C.accent, bgcolor: C.accentSoft,
+              border: '1px solid ' + C.accentLine, borderRadius: 1, cursor: 'pointer',
+              '&:hover': { bgcolor: C.accent, color: C.bg0 },
+            }}
+          >
+            + New session
+          </Box>
+        )}
       </Box>
     </Box>
   )

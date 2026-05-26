@@ -198,30 +198,45 @@ function MetricCell({ label, value, raw, metricKey, unit, flashing }) {
 
 /* ── Boot checklist ─────────────────────────────────────────────── */
 function BootChecklist({ bootPhase, sessionLoading, isConnected }) {
+  const [subStep, setSubStep] = useState(0)
+
+  useEffect(() => {
+    if (bootPhase !== 'booting' || !sessionLoading) return
+    setSubStep(0)
+    const t1 = setTimeout(() => setSubStep(1), 1800)
+    const t2 = setTimeout(() => setSubStep(2), 3800)
+    const t3 = setTimeout(() => setSubStep(3), 5500)
+    return () => { clearTimeout(t1); clearTimeout(t2); clearTimeout(t3) }
+  }, [bootPhase, sessionLoading])
+
   const steps = [
-    { key: 'history', label: 'check history', done: bootPhase !== 'checking', active: bootPhase === 'checking' },
-    { key: 'env',     label: 'boot env',       done: !sessionLoading,          active: bootPhase === 'booting' && !!sessionLoading },
-    { key: 'metrics', label: 'metrics',         done: !!isConnected,            active: !sessionLoading && !isConnected },
+    { label: 'checked history',      done: bootPhase !== 'checking',                   active: bootPhase === 'checking' },
+    { label: 'launching containers', done: !sessionLoading && subStep >= 0,            active: bootPhase === 'booting' && sessionLoading && subStep === 0 },
+    { label: 'postgres',             done: !sessionLoading,                             active: bootPhase === 'booting' && sessionLoading && subStep === 1 },
+    { label: 'app server',           done: !sessionLoading,                             active: bootPhase === 'booting' && sessionLoading && subStep === 2 },
+    { label: 'health checks',        done: !sessionLoading,                             active: bootPhase === 'booting' && sessionLoading && subStep >= 3 },
+    { label: 'metrics',              done: isConnected,                                 active: !sessionLoading && !isConnected },
   ]
+
   return (
-    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25 }}>
+    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
       {steps.map((step, i) => {
-        const dotColor = step.done ? C.ok : step.active ? C.warn : C.ink4
+        if (!step.done && !step.active) return null
+        const color = step.done ? C.ok : C.warn
         return (
-          <Box key={step.key} sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+          <Box key={step.label} sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
             <Box sx={{
-              width: 5, height: 5, borderRadius: '50%', flexShrink: 0,
-              bgcolor: dotColor,
+              width: 5, height: 5, borderRadius: '50%', flexShrink: 0, bgcolor: color,
               ...(step.active ? {
-                '@keyframes bootDotPulse': { '0%': { opacity: 0.35 }, '50%': { opacity: 1 }, '100%': { opacity: 0.35 } },
-                animation: 'bootDotPulse 0.9s ease-in-out infinite',
+                '@keyframes bdp': { '0%': { opacity: 0.3 }, '50%': { opacity: 1 }, '100%': { opacity: 0.3 } },
+                animation: 'bdp 0.9s ease-in-out infinite',
               } : {}),
             }} />
-            <Box sx={{ fontFamily: '"JetBrains Mono"', fontSize: '0.5rem', color: step.done ? C.ink4 : step.active ? C.ink2 : C.ink4, letterSpacing: '0.03em', whiteSpace: 'nowrap' }}>
-              {step.label}
+            <Box sx={{ fontFamily: '"JetBrains Mono"', fontSize: '0.5rem', color: step.done ? C.ink4 : C.ink2, whiteSpace: 'nowrap' }}>
+              {step.label}{step.active ? '...' : ''}
             </Box>
-            {i < steps.length - 1 && (
-              <Box sx={{ ml: 0.375, color: C.line3, fontSize: '0.5rem', fontFamily: '"JetBrains Mono"', userSelect: 'none' }}>·</Box>
+            {i < steps.length - 1 && (step.done || step.active) && (
+              <Box sx={{ ml: 0.25, color: C.line3, fontSize: '0.5rem', fontFamily: '"JetBrains Mono"' }}>·</Box>
             )}
           </Box>
         )
@@ -515,14 +530,18 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
                   component="button"
                   onClick={() => setShowSessionMgr(o => !o)}
                   sx={{
-                    fontFamily: '"JetBrains Mono", monospace', fontSize: '0.5625rem', color: C.ink3,
-                    background: 'none', border: 'none', cursor: 'pointer',
-                    '&:hover': { color: C.ink1 },
+                    display: 'inline-flex', alignItems: 'center', gap: 0.75,
+                    fontFamily: '"JetBrains Mono", monospace', fontSize: '0.5625rem', fontWeight: 700,
+                    color: showSessionMgr ? C.accent : C.ink2,
+                    bgcolor: showSessionMgr ? C.accentSoft : 'transparent',
+                    border: `1px solid ${showSessionMgr ? C.accentLine : C.line2}`,
+                    borderRadius: 0.75, px: 1, py: 0.25, cursor: 'pointer',
+                    transition: 'all 0.12s',
+                    '&:hover': { bgcolor: C.bg2, color: C.ink1, borderColor: C.line3 },
                   }}
                 >
-                  {'● ' + username}
+                  ≡ Sessions
                 </Box>
-                <Box sx={{ fontFamily: '"JetBrains Mono"', fontSize: '0.5625rem', color: C.ink4 }}>· sc_{sessionId?.slice(0,8) ?? '…'}</Box>
                 <Box sx={{ fontFamily: '"JetBrains Mono"', fontSize: '0.625rem', color: C.ink2, border: `1px solid ${C.line3}`, borderRadius: 0.75, px: 1, py: 0.25 }}>$0.18</Box>
                 <Box
                   component="button"
@@ -713,6 +732,7 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
             userTag={userTag}
             username={username}
             currentSessionId={sessionId}
+            currentConceptSlug={view?.slug}
             currentLabel={sessionLabel}
             onSave={handleSaveSession}
             onNewSession={handleNewSession}

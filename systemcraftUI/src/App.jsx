@@ -6,7 +6,7 @@ import Landing from './components/Landing'
 import Session from './components/Session'
 import Scorecard from './components/Scorecard'
 import { getUserTag, getUsername } from './lib/user'
-import { fetchCatalog, createSession, destroySession, listSavedSessions, resumeSession, registerUser } from './lib/api'
+import { fetchCatalog, createSession, saveSession, listSavedSessions, resumeSession, registerUser } from './lib/api'
 import { SHELVES, SCENARIOS, TECHNOLOGIES, ALL_CONCEPTS } from './data'
 
 const STATIC_CATALOG = { shelves: SHELVES, scenarios: SCENARIOS, technologies: TECHNOLOGIES, all_concepts: ALL_CONCEPTS }
@@ -150,6 +150,13 @@ function ConceptRoute({ catalog }) {
         } catch {}
       }
 
+      if (savedList.length >= 5) {
+        setSessionError('5 sessions saved for this concept. Delete one in Sessions to continue.')
+        setSessionLoading(false)
+        bootingRef.current = false
+        return
+      }
+
       try {
         const s = await createSession({
           scenario: concept.scenario,
@@ -160,6 +167,7 @@ function ConceptRoute({ catalog }) {
         setConceptSession(slug, s.session_id)
         setLiveSessionId(s.session_id)
         setSessionSavedId(s.saved_id || null)
+        saveSession(s.session_id, userTag, concept.title || concept.slug).catch(() => {})
         setSessionLoading(false)
         bootingRef.current = false
       } catch (err) {
@@ -188,9 +196,8 @@ function ConceptRoute({ catalog }) {
   }, [concept, liveSessionId, sessionError, bootSession])
 
   const handleBack = useCallback(() => {
-    if (liveSessionId) destroySession(liveSessionId).catch(() => {})
     navigate('/')
-  }, [liveSessionId, navigate])
+  }, [navigate])
 
   const handleRetry = useCallback(() => {
     bootingRef.current = false
@@ -255,9 +262,8 @@ function ScenarioRoute({ catalog }) {
   }, [id, catalog, userTag])
 
   const handleBack = useCallback(() => {
-    if (view?.session_id) destroySession(view.session_id).catch(() => {})
     navigate('/')
-  }, [view, navigate])
+  }, [navigate])
 
   if (!catalog || !view) return <LoadingScreen />
   return <Session view={view} onBack={handleBack} onFinish={() => navigate('/scorecard')} userTag={userTag} />
