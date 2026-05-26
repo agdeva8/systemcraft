@@ -9,8 +9,8 @@ const thunderingHerdSpike = new Trend('thundering_herd_latency_spike');
 
 const BASE_URL = __ENV.TARGET_URL || 'http://localhost:8080';
 const TARGET_RPS = parseInt(__ENV.K6_RPS || '500');
-const PRE_ALLOC_VUS = Math.max(50, Math.ceil(TARGET_RPS * 0.05));
-const MAX_VUS = Math.max(500, TARGET_RPS * 2);
+const PRE_ALLOC_VUS = Math.min(100, Math.max(20, Math.ceil(TARGET_RPS * 0.05)));
+const MAX_VUS = Math.min(300, Math.max(50, TARGET_RPS));
 
 // Must match init.sql: substring(md5(N::text), 1, 6) for N in 1..10000
 // First 200 are "hot" cohort (all cached at same time → same TTL expiry)

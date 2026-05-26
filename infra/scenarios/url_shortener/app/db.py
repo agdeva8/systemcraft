@@ -11,8 +11,8 @@ DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://postgres:postgres@localho
 DB_POOL_SIZE = int(os.getenv("DB_POOL_SIZE", "18"))
 DB_MIN_POOL_SIZE = int(os.getenv("DB_MIN_POOL_SIZE", "5"))
 
-POOL_RETRY_MAX = 12
-POOL_RETRY_DELAY = 2.0
+POOL_RETRY_MAX = 40
+POOL_RETRY_DELAY = 3.0
 
 pool = None
 
