@@ -6,22 +6,24 @@
     "addable": ["redis"],
     "required_to_advance": ["redis"]
   },
-  "image": "sc/url-shortener:latest",
   "machine_config": {
     "postgres": {
-      "memory_mb": 128,
+      "image": "sc/postgres-urlshortener:latest",
+      "memory_mb": 512,
       "nano_cpus": 250000000,
       "environment": {
+        "POSTGRES_HOST_AUTH_METHOD": "trust",
+        "POSTGRES_DB": "urlshortener",
         "PG_MAX_CONNECTIONS": "100",
         "PG_SHARED_BUFFERS": "32MB"
       }
     },
     "app": {
-      "image": "sc/url-shortener:latest",
-      "memory_mb": 256,
+      "image": "sc/url-shortener-app:latest",
+      "memory_mb": 512,
       "nano_cpus": 500000000,
       "environment": {
-        "DATABASE_URL": "postgresql://postgres:postgres@localhost:5432/urlshortener",
+        "DATABASE_URL": "postgresql://postgres@{pg_hostname}:5432/urlshortener",
         "DB_POOL_SIZE": "95",
         "DB_MAX_OVERFLOW": "0",
         "ENABLE_REDIS": "false"

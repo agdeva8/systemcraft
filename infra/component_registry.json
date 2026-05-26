@@ -1,15 +1,24 @@
 {
   "postgres": {
+    "image": "sc/postgres-urlshortener:latest",
+    "memory_mb": 512,
+    "nano_cpus": 250000000,
     "health_check": "pg_isready -U postgres -h 127.0.0.1",
     "health_check_timeout": 30,
     "health_check_interval": 1.5
   },
   "redis": {
-    "memory_mb": 128,
+    "image": "sc/redis:latest",
+    "memory_mb": 256,
     "nano_cpus": 200000000,
     "app_env_key": "REDIS_URL",
-    "app_env_template": "redis://localhost:6379",
+    "app_env_template": "redis://{redis_hostname}:6379",
     "opens_file": "app/backends/redis_cache.py",
     "health_check": "redis-cli ping"
+  },
+  "app": {
+    "image": "sc/url-shortener-app:latest",
+    "memory_mb": 512,
+    "nano_cpus": 500000000
   }
 }
