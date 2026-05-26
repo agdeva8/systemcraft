@@ -101,7 +101,7 @@ async def _pty_session(ws):
 
 
 async def main():
-    async with ws_server.serve(_pty_session, "0.0.0.0", 8765):
+    async with ws_server.serve(_pty_session, "::", 8765):
         await asyncio.get_running_loop().create_future()  # run forever
 
 
