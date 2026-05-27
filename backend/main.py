@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 import traceback
 import uuid
@@ -1012,7 +1013,7 @@ async def internals_redis(session_id: str):
 # ── Logs SSE stream (push-based, reads from session manager's log queue) ─────
 
 @app.get("/api/session/{session_id}/logs")
-async def logs_stream(session_id: str, grep: str = ""):
+async def logs_stream(session_id: str, grep: str = "", caseSensitive: bool = False, regexMode: bool = False):
     async def event_generator():
         info = session_manager.get_session_info(session_id)
         if not info:
@@ -1034,12 +1035,22 @@ async def logs_stream(session_id: str, grep: str = ""):
                 entry = await asyncio.wait_for(queue.get(), timeout=30)
                 # Apply grep filter client-side if specified
                 if grep:
-                    term = grep.lower()
-                    if term not in entry.get("t", "").lower() and term not in entry.get("level", "").lower():
-                        continue
+                    text = f"{entry.get('t', '')} {entry.get('level', '')}"
+                    if regexMode:
+                        try:
+                            flags = 0 if caseSensitive else re.IGNORECASE
+                            if not re.search(grep, text, flags):
+                                continue
+                        except re.error:
+                            # Invalid regex, treat as no match
+                            continue
+                    else:
+                        term = grep if caseSensitive else grep.lower()
+                        haystack = text if caseSensitive else text.lower()
+                        if term not in haystack:
+                            continue
                 yield f"data: {json.dumps({'logs': [entry]})}\n\n"
             except asyncio.TimeoutError:
-                # Send keepalive
                 yield f"data: {json.dumps({'keepalive': True})}\n\n"
                 continue
 

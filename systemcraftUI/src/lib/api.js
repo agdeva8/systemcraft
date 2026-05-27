@@ -135,9 +135,13 @@ export function metricsEventSource(session_id) {
   return new EventSource(`${API_BASE}/api/session/${session_id}/metrics`)
 }
 
-export function logsEventSource(session_id, grep = '') {
-  const params = grep ? `?grep=${encodeURIComponent(grep)}` : ''
-  return new EventSource(`${API_BASE}/api/session/${session_id}/logs${params}`)
+export function logsEventSource(session_id, grep = '', caseSensitive = false, regexMode = false) {
+  const params = new URLSearchParams()
+  if (grep) params.append('grep', grep)
+  if (caseSensitive) params.append('caseSensitive', 'true')
+  if (regexMode) params.append('regexMode', 'true')
+  const queryString = params.toString()
+  return new EventSource(`${API_BASE}/api/session/${session_id}/logs${queryString ? '?' + queryString : ''}`)
 }
 
 export async function findSessionByConcept(userTag, concept) {

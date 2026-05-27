@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
-import { Box, TextField, IconButton, Tooltip } from '@mui/material'
+import { Box, TextField, IconButton, Tooltip, FormControlLabel, Checkbox } from '@mui/material'
 import SearchIcon from '@mui/icons-material/Search'
 import ClearIcon from '@mui/icons-material/Clear'
 import PlayArrowIcon from '@mui/icons-material/PlayArrow'
@@ -58,6 +58,8 @@ export default function LogsPane({ sessionId }) {
   const [logs, setLogs] = useState([])
   const [grep, setGrep] = useState('')
   const [grepInput, setGrepInput] = useState('')
+  const [caseSensitive, setCaseSensitive] = useState(false)
+  const [regexMode, setRegexMode] = useState(false)
   const [paused, setPaused] = useState(false)
   const [streamActive, setStreamActive] = useState(false)
   const containerRef = useRef(null)
@@ -69,7 +71,7 @@ export default function LogsPane({ sessionId }) {
   useEffect(() => {
     if (!sessionId) return
     setStreamActive(true)
-    const es = logsEventSource(sessionId, grep)
+    const es = logsEventSource(sessionId, grep, caseSensitive, regexMode)
     esRef.current = es
 
     es.onmessage = (e) => {
@@ -89,7 +91,7 @@ export default function LogsPane({ sessionId }) {
     es.onerror = () => setStreamActive(false)
     es.onopen = () => setStreamActive(true)
     return () => es.close()
-  }, [sessionId, grep])
+  }, [sessionId, grep, caseSensitive, regexMode])
 
   // Flush buffer when unpausing
   useEffect(() => {
@@ -172,6 +174,17 @@ export default function LogsPane({ sessionId }) {
             /{grep}/
           </Box>
         )}
+
+        <FormControlLabel
+          control={<Checkbox size="small" checked={caseSensitive} onChange={e => setCaseSensitive(e.target.checked)} sx={{ color: C.ink3, '&.Mui-checked': { color: C.accent } }} />}
+          label={<span style={{ fontFamily: '"JetBrains Mono"', fontSize: '0.6rem', color: caseSensitive ? C.accent : C.ink3 }}>Aa</span>}
+          sx={{ m: 0, flexShrink: 0 }}
+        />
+        <FormControlLabel
+          control={<Checkbox size="small" checked={regexMode} onChange={e => setRegexMode(e.target.checked)} sx={{ color: C.ink3, '&.Mui-checked': { color: C.accent } }} />}
+          label={<span style={{ fontFamily: '"JetBrains Mono"', fontSize: '0.6rem', color: regexMode ? C.accent : C.ink3 }}>.*</span>}
+          sx={{ m: 0, mr: 0.5, flexShrink: 0 }}
+        />
 
         <Box sx={{ fontFamily: '"JetBrains Mono"', fontSize: '0.55rem', color: C.ink3, flexShrink: 0 }}>
           {logs.length.toLocaleString()} lines

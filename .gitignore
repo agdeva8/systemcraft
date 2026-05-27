@@ -13,6 +13,10 @@ knowledge-base/html/index.html
 # macOS
 .DS_Store
 
+# Python
+__pycache__/
+*.pyc
+
 # logs
 mcp-server.log
 *.log

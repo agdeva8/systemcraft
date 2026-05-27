@@ -1,0 +1,6 @@
+\set PROMPT1 'postgres> '
+\set PROMPT2 'postgres> '
+\set HISTFILE ~/.psql_history
+\pset null 'NULL'
+\encoding utf8
+\set ON_ERROR_ROLLBACK interactive
