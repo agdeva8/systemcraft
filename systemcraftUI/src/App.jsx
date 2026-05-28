@@ -113,6 +113,7 @@ function ConceptRoute({ catalog }) {
   const [sessionLoading, setSessionLoading] = useState(true)
   const [sessionError, setSessionError] = useState(null)
   const [bootPhase, setBootPhase] = useState('checking')
+  const [isClosing, setIsClosing] = useState(false)
   const bootingRef = useRef(false)
   const userTag = useRef(getUserTag()).current
 
@@ -195,9 +196,23 @@ function ConceptRoute({ catalog }) {
     bootSession()
   }, [concept, liveSessionId, sessionError, bootSession])
 
-  const handleBack = useCallback(() => {
+  const handleBack = useCallback(async () => {
+    setIsClosing(true)
+    const sid = liveSessionId
+    if (sid) {
+      const API_BASE = import.meta.env.VITE_API_URL || ''
+      // stop traffic
+      fetch(`${API_BASE}/api/session/${sid}/traffic`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ virtual_users: 0 })
+      }).catch(() => {})
+      // destroy session
+      fetch(`${API_BASE}/api/session/${sid}`, { method: 'DELETE' }).catch(() => {})
+    }
+    // show closing state for 1.2s then navigate
+    await new Promise(r => setTimeout(r, 1200))
     navigate('/')
-  }, [navigate])
+  }, [navigate, liveSessionId])
 
   const handleRetry = useCallback(() => {
     bootingRef.current = false
@@ -218,7 +233,7 @@ function ConceptRoute({ catalog }) {
       liveSessionId={liveSessionId}
       sessionLoading={sessionLoading}
       sessionError={sessionError}
-      bootPhase={bootPhase}
+      bootPhase={isClosing ? 'closing' : bootPhase}
       onRetry={handleRetry}
       onBack={handleBack}
       onFinish={() => navigate('/scorecard')}

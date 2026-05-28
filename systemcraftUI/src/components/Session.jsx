@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useContext, createContext, useRef } from 'react'
-import { Box, Chip, Tooltip } from '@mui/material'
+import { Box, Chip, Tooltip, CircularProgress } from '@mui/material'
 import { DockviewReact } from 'dockview'
 import { themeAbyss } from 'dockview-core'
 import 'dockview/dist/styles/dockview.css'
@@ -198,6 +198,19 @@ function MetricCell({ label, value, raw, metricKey, unit, flashing }) {
 
 /* ── Boot checklist ─────────────────────────────────────────────── */
 function BootChecklist({ bootPhase, sessionLoading, isConnected }) {
+  if (bootPhase === 'closing') {
+    return (
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75, p: 3 }}>
+        {['stopping traffic', 'removing containers', 'saving progress'].map((label) => (
+          <Box key={label} sx={{ display: 'flex', alignItems: 'center', gap: 1.5, fontFamily: '"JetBrains Mono", monospace', fontSize: '0.6875rem', color: C.ink2 }}>
+            <CircularProgress size={10} sx={{ color: C.accent }} />
+            {label}
+          </Box>
+        ))}
+      </Box>
+    )
+  }
+
   const [subStep, setSubStep] = useState(0)
 
   useEffect(() => {
@@ -567,7 +580,7 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
               >
                 session error — retry
               </Box>
-            ) : (sessionLoading || !isConnected) ? (
+            ) : (sessionLoading || !isConnected || bootPhase === 'closing') ? (
               <BootChecklist bootPhase={bootPhase} sessionLoading={sessionLoading} isConnected={isConnected} />
             ) : (
               <>
