@@ -56,7 +56,7 @@ function Header() {
         onClick={() => navigate('/')}
         className="flex items-center gap-3 bg-transparent border-none cursor-pointer p-0"
       >
-        <div className="w-2.5 h-2.5 bg-accent rotate-45 shrink-0" />
+        <div className="w-3 h-3 bg-accent rotate-45 shrink-0" style={{ boxShadow: '0 0 8px rgba(96,165,250,0.4)' }} />
         <div className="font-mono text-[0.8125rem] font-medium text-ink1 tracking-[0.02em]">
           SystemCraft
         </div>

@@ -27,14 +27,14 @@ const TIER_INFO = {
 
 function TabBar({ tabs, value, onChange }) {
   return (
-    <div className="flex">
+    <div className="flex gap-1">
       {tabs.map((tab, i) => (
         <button
           key={tab}
           onClick={() => onChange(i)}
           className={`font-mono text-[0.75rem] tracking-[0.04em] px-4 py-2.5 border-b-2 transition-colors ${
             value === i
-              ? 'border-accent text-ink1'
+              ? 'border-accent text-ink1 font-medium'
               : 'border-transparent text-ink4 hover:text-ink2'
           }`}
         >
@@ -66,10 +66,10 @@ function ConceptCard({ c, onLaunch }) {
     <button
       onClick={disabled ? undefined : () => onLaunch(c)}
       disabled={disabled}
-      className={`text-left rounded-2xl p-4 flex flex-col gap-1.5 h-full transition-colors duration-150 ${
+      className={`text-left rounded-2xl p-4 flex flex-col gap-1.5 h-full transition-all duration-200 ${
         disabled
           ? 'opacity-45 cursor-not-allowed'
-          : 'cursor-pointer hover:bg-bg2'
+          : 'cursor-pointer hover:bg-bg2 hover:border-accent/30 hover:shadow-[0_0_16px_rgba(96,165,250,0.08)] hover:-translate-y-px'
       }`}
       style={{
         background: C.bg1,
@@ -206,13 +206,14 @@ export default function Landing({ onLaunch, catalog }) {
   const ALL_CONCEPTS = catalog?.all_concepts ?? []
 
   const [tab, setTab] = useState(0)
+  const [search, setSearch] = useState('')
   const totalConcepts = SHELVES.reduce((a, s) => a + s.concepts.length, 0)
   const firstConcept = SHELVES[0]?.concepts[0]
 
   return (
     <div className="flex-1 overflow-y-auto flex flex-col">
       {/* Hero */}
-      <div className="grid grid-cols-1 lg:grid-cols-[1.4fr_1fr] gap-8 lg:gap-16 px-6 sm:px-10 lg:px-16 py-10 lg:py-16 border-b border-line1 items-center">
+      <div className="grid grid-cols-1 lg:grid-cols-[1.4fr_1fr] gap-8 lg:gap-16 px-6 sm:px-10 lg:px-16 py-8 lg:py-12 border-b border-line1 items-center">
         <div className="flex flex-col gap-6">
           <div className="flex items-center gap-3">
             <div className="w-1.5 h-1.5 rounded-full" style={{ background: C.ok, boxShadow: `0 0 8px ${C.ok}` }} />
@@ -223,7 +224,12 @@ export default function Landing({ onLaunch, catalog }) {
 
           <h1 className="text-ink1 leading-[1.04] text-[2rem] sm:text-[2.5rem] lg:text-[3.25rem] font-medium tracking-tight">
             Real Docker infrastructure.<br />
-            <span className="text-ink3">Engineered to break.</span>
+            <span style={{
+              background: 'linear-gradient(135deg, #aab4d0, #8088a8)',
+              WebkitBackgroundClip: 'text',
+              WebkitTextFillColor: 'transparent',
+              backgroundClip: 'text',
+            }}>Engineered to break.</span>
           </h1>
 
           <div className="flex flex-col gap-2.5">
@@ -244,7 +250,9 @@ export default function Landing({ onLaunch, catalog }) {
             <button
               onClick={() => firstConcept && onLaunch(firstConcept)}
               className="inline-flex items-center gap-3 font-mono text-[0.875rem] font-medium text-bg0 rounded-xl px-6 py-3 cursor-pointer border-none transition-all duration-150 hover:opacity-90 hover:-translate-y-px"
-              style={{ background: C.accent, boxShadow: `0 4px 20px ${C.accent}44` }}
+              style={{ background: C.accent, boxShadow: '0 4px 20px rgba(96,165,250,0.35)', transition: 'box-shadow 0.2s ease' }}
+              onMouseEnter={(e) => { e.currentTarget.style.boxShadow = '0 6px 28px rgba(96,165,250,0.5)' }}
+              onMouseLeave={(e) => { e.currentTarget.style.boxShadow = '0 4px 20px rgba(96,165,250,0.35)' }}
             >
               Start learning →
             </button>
@@ -260,18 +268,19 @@ export default function Landing({ onLaunch, catalog }) {
           style={{
             border: `1px solid ${C.line2}`,
             background: C.bg1,
-            backgroundImage: `repeating-linear-gradient(135deg, ${C.line1}, ${C.line1} 8px, ${C.bg2} 8px, ${C.bg2} 16px)`,
+            backgroundImage: 'radial-gradient(circle, rgba(255,255,255,0.06) 1px, transparent 1px)',
+            backgroundSize: '20px 20px',
           }}
         >
           <div className="flex items-center gap-0 p-6">
             {['client', 'app', 'postgres'].map((n, i) => (
               <div key={n} className="flex items-center">
                 <div
-                  className="px-3 py-2 rounded-lg text-center"
+                  className="px-4 py-2.5 rounded-lg text-center"
                   style={{
                     background: C.bg1,
                     border: `1px solid ${i === 2 ? C.crit + '66' : C.ok + '44'}`,
-                    boxShadow: i === 2 ? `0 0 12px ${C.crit}22` : 'none',
+                    boxShadow: i === 2 ? '0 0 12px rgba(248,113,113,0.2)' : 'none',
                   }}
                 >
                   <div className="font-mono text-[0.5625rem] text-ink3">{n}</div>
@@ -303,10 +312,13 @@ export default function Landing({ onLaunch, catalog }) {
         <div className="flex items-center flex-wrap gap-0">
           {['Boot broken infra', 'Watch metrics turn red', 'Form hypothesis', 'Socratic question back', 'Apply fix in editor', 'Verify → advance'].map((step, i, arr) => (
             <div key={step} className="flex items-center">
-              <div className="flex items-center gap-2 px-3 py-1.5">
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg transition-colors duration-150" style={{ cursor: 'default' }}
+                onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(255,255,255,0.02)' }}
+                onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
+              >
                 <div
                   className="w-5 h-5 rounded-full flex items-center justify-center font-mono text-[0.5rem] shrink-0"
-                  style={{ background: C.bg2, border: `1px solid ${C.line2}`, color: C.ink3 }}
+                  style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.12)', color: C.ink3 }}
                 >
                   {i + 1}
                 </div>
@@ -321,7 +333,22 @@ export default function Landing({ onLaunch, catalog }) {
       {/* Tabs */}
       <div className="border-b border-line1 bg-bg0 sticky top-0 z-20 px-6 sm:px-10 lg:px-16 flex items-center">
         <TabBar tabs={['By Concept', 'By Scenario', 'By Technology']} value={tab} onChange={setTab} />
-        <div className="ml-auto flex items-center gap-4">
+        <div style={{
+          display:'flex', alignItems:'center', gap:6,
+          background:'rgba(255,255,255,0.04)', border:'1px solid rgba(255,255,255,0.08)',
+          borderRadius:8, padding:'5px 10px', marginLeft:'auto'
+        }}>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#8088a8" strokeWidth="2">
+            <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
+          </svg>
+          <input
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+            placeholder="Search concepts..."
+            style={{background:'none', border:'none', outline:'none', fontSize:'12px', color:'#f0f2f8', width:140, fontFamily:'inherit'}}
+          />
+        </div>
+        <div className="flex items-center gap-4 ml-4">
           {/* Tier legend */}
           {tab === 0 && (
             <div className="hidden md:flex items-center gap-4">
@@ -351,7 +378,10 @@ export default function Landing({ onLaunch, catalog }) {
               <div key={shelf.id}>
                 <div className="flex items-baseline justify-between gap-4 mb-5 pb-3" style={{ borderBottom: `1px solid ${C.line1}` }}>
                   <div>
-                    <h2 className="text-2xl font-medium text-ink1">{shelf.title}</h2>
+                    <div className="flex items-center gap-3">
+                      <div style={{width:3, height:20, borderRadius:2, background:'#60a5fa', flexShrink:0}} />
+                      <span className="text-2xl font-medium text-ink1">{shelf.title}</span>
+                    </div>
                     <div className="text-sm text-ink3 mt-1">{shelf.sub}</div>
                   </div>
                   <div className="font-mono text-[0.625rem] text-ink4 whitespace-nowrap hidden sm:block">
@@ -360,7 +390,7 @@ export default function Landing({ onLaunch, catalog }) {
                 </div>
                 {/* 3-column grid at wide viewports, uniform card height */}
                 <div className="grid gap-3 items-stretch" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))' }}>
-                  {shelf.concepts.map(c => <ConceptCard key={c.slug} c={c} onLaunch={onLaunch} />)}
+                  {shelf.concepts.filter(c => !search || c.title.toLowerCase().includes(search.toLowerCase()) || c.desc?.toLowerCase().includes(search.toLowerCase())).map(c => <ConceptCard key={c.slug} c={c} onLaunch={onLaunch} />)}
                 </div>
               </div>
             ))}
@@ -415,7 +445,10 @@ export default function Landing({ onLaunch, catalog }) {
         {tab === 2 && (
           <div>
             <div className="mb-8">
-              <h2 className="text-2xl font-medium text-ink1 mb-1.5">Practice by technology</h2>
+              <div className="flex items-center gap-3 mb-1.5">
+                <div style={{width:3, height:20, borderRadius:2, background:'#60a5fa', flexShrink:0}} />
+                <h2 className="text-2xl font-medium text-ink1">Practice by technology</h2>
+              </div>
               <div className="text-[0.9375rem] text-ink3 max-w-[600px]">
                 Pick a datastore. Learn what breaks it, why, and how to fix it — through live failure on real infrastructure.
               </div>
