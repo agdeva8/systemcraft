@@ -230,12 +230,14 @@ async def create_session(body: CreateSessionBody):
                 continue
             # Same scenario+state → idempotent return
             if info.get("scenario") == body.scenario and info.get("state") == boot_state:
+                boot_status = info.get("boot_status", "ready")
                 return {
                     "session_id": sid,
                     "state": boot_state,
                     "scenario": body.scenario,
                     "concept_target": body.concept_target,
-                    "boot_time_ms": 0,
+                    "boot_time_ms": info.get("boot_time_ms", 0),
+                    "status": boot_status,
                     "saved_id": None,
                     "running_components": info.get("running_components", []),
                     "addable_components": info.get("addable_components", []),
@@ -265,6 +267,7 @@ async def create_session(body: CreateSessionBody):
         session_manager._sessions[session_id]["user_tag"] = body.user_tag
 
     info = session_manager.get_session_info(session_id) or {}
+    boot_status = session_manager._sessions.get(session_id, {}).get("boot_status", "ready")
 
     return {
         "session_id": session_id,
@@ -272,11 +275,55 @@ async def create_session(body: CreateSessionBody):
         "scenario": body.scenario,
         "concept_target": body.concept_target,
         "boot_time_ms": boot_time_ms,
+        "status": boot_status,
         "saved_id": None,
         "running_components": info.get("running_components", []),
         "addable_components": info.get("addable_components", []),
         "required_to_advance": info.get("required_to_advance", []),
     }
+
+
+@app.get("/api/session/{session_id}/boot")
+async def boot_stream(session_id: str):
+    """SSE stream of boot progress events until session is ready or failed."""
+
+    async def event_generator():
+        info = session_manager.get_session_info(session_id)
+        if not info:
+            yield f"data: {json.dumps({'type': 'boot', 'step': 'error', 'message': 'session not found', 'done': True, 'error': 'session not found'})}\n\n"
+            return
+
+        for event in session_manager.get_boot_history(session_id):
+            yield f"data: {json.dumps(event)}\n\n"
+            if event.get("done"):
+                return
+
+        if session_manager._sessions.get(session_id, {}).get("boot_status") == "ready":
+            yield f"data: {json.dumps({'type': 'boot', 'step': 'ready', 'message': 'Session ready', 'done': True})}\n\n"
+            return
+
+        queue = session_manager.subscribe_boot_queue(session_id)
+        if queue is None:
+            yield f"data: {json.dumps({'type': 'boot', 'step': 'error', 'message': 'no boot stream', 'done': True})}\n\n"
+            return
+
+        try:
+            while True:
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=120)
+                    yield f"data: {json.dumps(event)}\n\n"
+                    if event.get("done"):
+                        return
+                except asyncio.TimeoutError:
+                    yield f"data: {json.dumps({'type': 'boot', 'step': 'keepalive', 'message': 'still booting'})}\n\n"
+        finally:
+            session_manager.unsubscribe_boot_queue(session_id, queue)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.get("/api/session/{session_id}")
@@ -380,8 +427,26 @@ async def rename_saved_session(saved_id: str, body: RenameSessionBody):
 
 
 @app.post("/api/sessions/saved/{saved_id}/resume")
-async def resume_saved_session(saved_id: str):
+async def resume_saved_session(saved_id: str, x_user_tag: str = Header("")):
     """Resume a previously saved session. Re-boots containers if needed."""
+    # Look up the saved session entry before proceeding.
+    entry = await persistence.find_saved_by_saved_id(saved_id)
+    if not entry:
+        raise HTTPException(status_code=404, detail=f"Saved session {saved_id} not found")
+
+    # Concurrent-session conflict check: if user already has a different live session, reject.
+    if x_user_tag:
+        for sid, info in session_manager._sessions.items():
+            if info.get("user_tag") != x_user_tag:
+                continue
+            # Found a live session for this user — check if it's a *different* session
+            if sid != entry["session_id"]:
+                raise HTTPException(
+                    status_code=409,
+                    detail={"conflict": True, "existing_session_id": sid},
+                )
+            # Same session — already alive, resume will reconnect below.
+
     try:
         info = await session_manager.resume_session(saved_id)
     except ValueError as e:
@@ -701,7 +766,7 @@ async def terminal_ws(websocket: WebSocket, session_id: str, service: str):
     backend = session_manager.backend
     if not backend:
         try:
-            await websocket.send_bytes(b"Error: no backend loaded\r\n")
+            await websocket.send_json({"type": "status", "level": "error", "message": "no backend loaded"})
             await websocket.close(code=4004)
         except RuntimeError:
             pass
@@ -710,11 +775,43 @@ async def terminal_ws(websocket: WebSocket, session_id: str, service: str):
     info = session_manager.get_session_info(session_id)
     if not info:
         try:
-            await websocket.send_bytes(b"Error: session not found\r\n")
+            await websocket.send_json({"type": "status", "level": "error", "message": "session not found"})
             await websocket.close(code=4004)
         except RuntimeError:
             pass
         return
+
+    async def send_status(message: str, level: str = "info") -> None:
+        try:
+            await websocket.send_json({"type": "status", "level": level, "message": message})
+        except Exception:
+            pass
+
+    # Wait for boot only when still marked booting; postgres can attach once container exists
+    boot_status = session_manager._sessions.get(session_id, {}).get("boot_status")
+    if boot_status == "booting" and service not in ("postgres",):
+        await send_status("waiting for session boot")
+        try:
+            await session_manager.wait_for_boot(session_id, timeout=180.0)
+        except Exception as e:
+            await send_status(str(e), level="error")
+            try:
+                await websocket.close(code=4005)
+            except RuntimeError:
+                pass
+            return
+    elif boot_status == "booting" and service == "postgres":
+        await send_status("waiting for postgres")
+        deadline = time.time() + 90.0
+        while time.time() < deadline:
+            info = session_manager.get_session_info(session_id)
+            if info and info.get("boot_status") == "ready":
+                break
+            if info and info.get("boot_status") == "error":
+                await send_status("session boot failed", level="error")
+                await websocket.close(code=4005)
+                return
+            await asyncio.sleep(0.5)
 
     shell_map = {
         "postgres": ["sh", "-c",
@@ -728,10 +825,10 @@ async def terminal_ws(websocket: WebSocket, session_id: str, service: str):
     shell_cmd = shell_map.get(service, ["/bin/sh"])
 
     async def _create_exec():
-        deadline = time.time() + 30
-        notified = False
+        deadline = time.time() + 60
         recovery_attempts = 0
         MAX_RECOVERY = 3
+        retry_delay = 1.0
 
         while time.time() < deadline:
             try:
@@ -739,70 +836,41 @@ async def terminal_ws(websocket: WebSocket, session_id: str, service: str):
             except Exception as e:
                 msg = str(e)
 
-                # Container exists but is stopped, or doesn't exist
                 if "not running" in msg.lower() or "no such container" in msg.lower() or "not found" in msg.lower():
                     recovery_attempts += 1
                     if recovery_attempts > MAX_RECOVERY:
-                        logger.warning(
-                            "terminal: %d recovery attempts failed for %s — giving up",
-                            MAX_RECOVERY, session_id[:8],
-                        )
-                        try:
-                            await websocket.send_bytes(
-                                b"\x1b[31mContainer unreachable after 3 attempts. "
-                                b"Please create a new session.\x1b[0m\r\n"
-                            )
-                        except Exception:
-                            pass
+                        await send_status("Container unreachable — create a new session", level="error")
                         return None
 
-                    # Exponential backoff: 2s, 4s, 8s
-                    delay = 2 ** recovery_attempts
                     action = "starting" if "not running" in msg.lower() else "recreating"
-                    logger.warning(
-                        "terminal: container %s for %s (attempt %d/%d, next in %ds)",
-                        action, session_id[:8], recovery_attempts, MAX_RECOVERY, delay,
-                    )
-                    try:
-                        await websocket.send_bytes(
-                            f"\x1b[90mcontainer {action} (attempt {recovery_attempts}/{MAX_RECOVERY})...\x1b[0m\r\n".encode()
-                        )
-                    except Exception:
-                        return None
-
-                    # On last attempt, force full recreation
+                    await send_status(f"container {action} (attempt {recovery_attempts}/{MAX_RECOVERY})")
                     if recovery_attempts == MAX_RECOVERY:
                         try:
                             await backend.destroy_session(session_id)
                         except Exception:
                             pass
                     await session_manager.ensure_containers(session_id)
-                    await asyncio.sleep(delay)
+                    await asyncio.sleep(min(retry_delay, 8.0))
+                    retry_delay = min(retry_delay * 1.5, 8.0)
                     continue
 
-                # Some other error — likely transient
-                logger.warning("terminal exec failed for %s/%s: %s", session_id[:8], service, msg[:200])
-                if not notified:
-                    try:
-                        await websocket.send_bytes(b"\x1b[90mwaiting for container\x1b[0m\r\n")
-                    except Exception:
-                        return None
-                    notified = True
-                await asyncio.sleep(1.5)
+                await send_status("waiting for container")
+                await asyncio.sleep(min(retry_delay, 3.0))
+                retry_delay = min(retry_delay * 1.3, 3.0)
 
         return None
 
+    await send_status(f"connecting to {service}")
     exec_handle = await _create_exec()
     if exec_handle is None:
-        try:
-            await websocket.send_bytes(b"Container did not start in time\r\n")
-        except Exception:
-            pass
+        await send_status("Container did not start in time", level="error")
         try:
             await websocket.close(code=4005)
         except RuntimeError:
-            pass  # already closed
+            pass
         return
+
+    await send_status(f"connected to {service}", level="connected")
 
     WS_PING_S = 15
     exec_dead = asyncio.Event()
@@ -840,12 +908,6 @@ async def terminal_ws(websocket: WebSocket, session_id: str, service: str):
             for t in pending:
                 t.cancel()
             if exec_dead.is_set():
-                try:
-                    await websocket.send_bytes(
-                        b"\r\n\x1b[90m--- container connection lost, reconnecting\xe2\x80\xa6 ---\x1b[0m\r\n"
-                    )
-                except Exception:
-                    pass
                 break
             if recv_task in done:
                 try:
@@ -888,7 +950,7 @@ async def apply_config(session_id: str, body: ConfigBody, x_user_tag: str = Head
 
     prefix = body.filename.split("/")[0]
     if prefix == "postgres":
-        dest = "/var/lib/postgresql/data/" + body.filename.split("/", 1)[-1]
+        dest = "/etc/postgresql/" + body.filename.split("/", 1)[-1]
         reload_cmd = ["psql", "-U", "postgres", "-c", "SELECT pg_reload_conf();"]
         reloaded_service = "postgres"
         target_component = "postgres"
@@ -899,7 +961,7 @@ async def apply_config(session_id: str, body: ConfigBody, x_user_tag: str = Head
         target_component = "redis"
     else:
         dest = f"/app/{body.filename}"
-        reload_cmd = ["kill", "-HUP", "1"]
+        reload_cmd = ["supervisorctl", "restart", "app"]
         reloaded_service = "app"
         target_component = "app"
 

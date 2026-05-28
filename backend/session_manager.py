@@ -91,6 +91,9 @@ class SessionManager:
         self._log_buffers: dict[str, deque] = {}
         self._log_queues: dict[str, asyncio.Queue] = {}
         self._log_tasks: dict[str, asyncio.Task] = {}
+        self._boot_queues: dict[str, list[asyncio.Queue]] = {}
+        self._boot_histories: dict[str, deque] = {}
+        self._boot_tasks: dict[str, asyncio.Task] = {}
         self._load_registries()
 
     def _load_registries(self):
@@ -130,10 +133,14 @@ class SessionManager:
     def _spec_path(self, scenario: str, state: str) -> Path:
         return _SCENARIOS_ROOT / scenario / state / "failure_spec.json"
 
+    def _uses_fly_network(self) -> bool:
+        """Fly 6PN hostnames only apply when the active backend is Fly."""
+        return type(self._backend).__name__ == "FlyBackend"
+
     def _interpolate(self, value: str, session_id: str) -> str:
         value = value.replace("{session_id}", session_id)
         value = value.replace("{session_id8}", session_id[:8])
-        if FLY_IMAGE_BASE:
+        if self._uses_fly_network():
             session_id8 = session_id[:8]
             app_name = f"sc-{session_id8}"
             value = value.replace("{pg_hostname}", f"sc-{session_id8}-postgres.{app_name}.internal")
@@ -164,7 +171,7 @@ class SessionManager:
 
         # Per-component image: machine_cfg > reg_cfg > spec-level fallback
         image = machine_cfg.get("image") or reg_cfg.get("image") or spec.get("image", "python:3.11-slim")
-        if FLY_IMAGE_BASE and image.startswith("sc/"):
+        if self._uses_fly_network() and FLY_IMAGE_BASE and image.startswith("sc/"):
             # sc/url-shortener:latest → registry.fly.io/sc-images:url-shortener-latest
             image_name = image[3:].replace(":", "-")
             image = FLY_IMAGE_BASE + ":" + image_name
@@ -218,9 +225,9 @@ class SessionManager:
         The base image (sc/url-shortener-base) is built first if missing,
         then the per-state Dockerfile is built on top.
 
-        Skipped when FLY_IMAGE_BASE is set — images are pre-pushed to registry.
+        Skipped when Fly backend is active — images are pre-pushed to registry.
         """
-        if FLY_IMAGE_BASE:
+        if self._uses_fly_network():
             return spec.get("image", f"sc/{scenario}-{state}:latest")
 
         import subprocess
@@ -297,6 +304,124 @@ class SessionManager:
         return state_tag
 
     # ------------------------------------------------------------------
+    # Boot progress streaming
+    # ------------------------------------------------------------------
+
+    def _emit_boot(self, session_id: str, step: str, message: str) -> None:
+        event = {
+            "type": "boot",
+            "step": step,
+            "message": message,
+            "ts": int(time.time() * 1000),
+        }
+        info = self._sessions.get(session_id)
+        if info is not None:
+            info["boot_step"] = step
+            info["boot_message"] = message
+        hist = self._boot_histories.get(session_id)
+        if hist is not None:
+            hist.append(event)
+        for queue in self._boot_queues.get(session_id, []):
+            try:
+                queue.put_nowait(event)
+            except asyncio.QueueFull:
+                pass
+
+    def _start_boot_stream(self, session_id: str) -> None:
+        self._boot_histories[session_id] = deque(maxlen=50)
+        self._boot_queues[session_id] = []
+
+    def _finish_boot_stream(self, session_id: str, error: Optional[str] = None) -> None:
+        event = {
+            "type": "boot",
+            "step": "error" if error else "ready",
+            "message": error or "Session ready",
+            "ts": int(time.time() * 1000),
+            "done": True,
+            "error": error,
+        }
+        info = self._sessions.get(session_id)
+        if info is not None:
+            info["boot_status"] = "error" if error else "ready"
+            info["boot_step"] = event["step"]
+            info["boot_message"] = event["message"]
+        hist = self._boot_histories.get(session_id)
+        if hist is not None:
+            hist.append(event)
+        for queue in self._boot_queues.get(session_id, []):
+            try:
+                queue.put_nowait(event)
+            except asyncio.QueueFull:
+                pass
+
+    def get_boot_history(self, session_id: str) -> list:
+        hist = self._boot_histories.get(session_id)
+        return list(hist) if hist else []
+
+    def subscribe_boot_queue(self, session_id: str) -> Optional[asyncio.Queue]:
+        queues = self._boot_queues.get(session_id)
+        if queues is None:
+            return None
+        q: asyncio.Queue = asyncio.Queue(maxsize=100)
+        queues.append(q)
+        return q
+
+    def unsubscribe_boot_queue(self, session_id: str, queue: asyncio.Queue) -> None:
+        queues = self._boot_queues.get(session_id)
+        if queues is not None:
+            try:
+                queues.remove(queue)
+            except ValueError:
+                pass
+
+    def get_boot_queue(self, session_id: str) -> Optional[asyncio.Queue]:
+        queues = self._boot_queues.get(session_id)
+        return queues[0] if queues else None
+
+    def _cleanup_boot_stream(self, session_id: str) -> None:
+        self._boot_queues.pop(session_id, None)
+        self._boot_histories.pop(session_id, None)
+        self._boot_tasks.pop(session_id, None)
+
+    async def _boot_session(self, session_id: str, scenario: str, state: str, spec: dict, t0: float) -> None:
+        """Build image, create container, mark session ready."""
+        components: list[ComponentSpec] = []
+        for component in spec["components"]["running"]:
+            comp_spec = self._build_component_spec(session_id, component, spec)
+            components.append(comp_spec)
+
+        try:
+            self._emit_boot(session_id, "image", "Building Docker image (if needed)")
+            loop = asyncio.get_running_loop()
+            state_image = await loop.run_in_executor(
+                None, self._build_state_image, scenario, state, spec
+            )
+
+            def on_progress(step: str, message: str) -> None:
+                self._emit_boot(session_id, step, message)
+
+            await self._backend.create_session(
+                session_id, components, on_progress=on_progress, image=state_image
+            )
+
+            info = self._sessions.get(session_id)
+            if info:
+                info["running"] = True
+                info["boot_time_ms"] = int((time.time() - t0) * 1000)
+            self.start_log_stream(session_id)
+            self._finish_boot_stream(session_id)
+            logger.info("Session %s boot complete (%dms)", session_id[:8], int((time.time() - t0) * 1000))
+        except Exception as e:
+            logger.error("Session boot failed for %s: %s", session_id[:8], e)
+            self._finish_boot_stream(session_id, str(e))
+            self._sessions.pop(session_id, None)
+            try:
+                await self._backend.destroy_session(session_id)
+            except Exception:
+                pass
+            raise
+
+    # ------------------------------------------------------------------
     # Session lifecycle
     # ------------------------------------------------------------------
 
@@ -306,7 +431,7 @@ class SessionManager:
         state: str,
         session_id: str,
     ) -> int:
-        """Boot all components for the given scenario/state. Returns boot_time_ms."""
+        """Start booting all components for the given scenario/state. Returns boot_time_ms (0 while booting)."""
         if not self._backend:
             raise RuntimeError("No backend loaded — session creation impossible")
 
@@ -317,17 +442,7 @@ class SessionManager:
         spec = _load_json(spec_path)
         t0 = time.time()
 
-        # Build the state Docker image (base + per-state Dockerfile)
-        self._build_state_image(scenario, state, spec)
-
-        # Build ComponentSpec for each "running" component
-        # All components share the same state image — env is merged by backend
-        components: list[ComponentSpec] = []
-        for component in spec["components"]["running"]:
-            comp_spec = self._build_component_spec(session_id, component, spec)
-            components.append(comp_spec)
-
-        # Track session state
+        # Track session state immediately so boot SSE can attach
         self._sessions[session_id] = {
             "session_id": session_id,
             "scenario": scenario,
@@ -335,6 +450,10 @@ class SessionManager:
             "created_at": time.time(),
             "created_dt": datetime.now(),
             "running": False,
+            "boot_status": "booting",
+            "boot_step": "starting",
+            "boot_message": "Starting session",
+            "boot_time_ms": 0,
             "k6_process": None,
             "last_heartbeat": time.time(),
             "ws_connections": 0,
@@ -345,17 +464,27 @@ class SessionManager:
             "addable_components": spec["components"].get("addable", []),
             "required_to_advance": spec["components"].get("required_to_advance", []),
         }
+        self._start_boot_stream(session_id)
+        self._emit_boot(session_id, "starting", "Preparing session environment")
 
-        try:
-            await self._backend.create_session(session_id, components)
-        except SessionBackendError as e:
-            self._sessions.pop(session_id, None)
-            raise RuntimeError(str(e)) from e
+        task = asyncio.create_task(self._boot_session(session_id, scenario, state, spec, t0))
+        self._boot_tasks[session_id] = task
+        return 0
 
-        await asyncio.sleep(1)
-        self._sessions[session_id]["running"] = True
-        self.start_log_stream(session_id)
-        return int((time.time() - t0) * 1000)
+    async def wait_for_boot(self, session_id: str, timeout: float = 180.0) -> dict:
+        """Block until background boot completes. Used by resume/recover paths."""
+        info = self._sessions.get(session_id)
+        if not info:
+            raise ValueError(f"Session {session_id} not found")
+        if info.get("boot_status") == "ready":
+            return info
+        task = self._boot_tasks.get(session_id)
+        if task:
+            await asyncio.wait_for(task, timeout=timeout)
+        info = self._sessions.get(session_id)
+        if not info or info.get("boot_status") != "ready":
+            raise RuntimeError(info.get("boot_message", "Session boot failed") if info else "Session boot failed")
+        return info
 
     async def ensure_containers(self, session_id: str) -> bool:
         """Ensure the session container is running. Start if stopped, recreate if missing."""
@@ -375,12 +504,7 @@ class SessionManager:
         spec = _load_json(self._spec_path(info["scenario"], info["state"]))
         logger.warning("Session container missing for %s — recreating", session_id[:8])
         try:
-            self._build_state_image(info["scenario"], info["state"], spec)
-            components = []
-            for component in info.get("running_components", []):
-                comp_spec = self._build_component_spec(session_id, component, spec)
-                components.append(comp_spec)
-            await self._backend.create_session(session_id, components)
+            await self._boot_session(session_id, info["scenario"], info["state"], spec, time.time())
             return True
         except Exception as e:
             logger.error("Failed to recreate session %s: %s", session_id[:8], e)
@@ -495,18 +619,15 @@ class SessionManager:
             logger.warning("Error destroying old session %s: %s", session_id[:8], e)
 
         # Build new state image and create new container
-        self._build_state_image(scenario, new_state, new_spec)
-
-        components = []
-        for component in new_spec["components"]["running"]:
-            comp_spec = self._build_component_spec(session_id, component, new_spec)
-            components.append(comp_spec)
-
+        self._start_boot_stream(session_id)
+        self._emit_boot(session_id, "starting", "Transitioning to new state")
+        t_boot = time.time()
         try:
-            await self._backend.create_session(session_id, components)
+            await self._boot_session(session_id, scenario, new_state, new_spec, t_boot)
         except Exception as e:
             logger.error("Failed to create new session for state %s: %s", new_state, e)
             raise RuntimeError(f"State transition failed: {e}")
+        self._cleanup_boot_stream(session_id)
 
         # Update session state
         info["state"] = new_state
@@ -528,6 +649,10 @@ class SessionManager:
     async def destroy_session(self, session_id: str) -> None:
         """Stop all containers, remove network, clean up."""
         self.stop_log_stream(session_id)
+        boot_task = self._boot_tasks.pop(session_id, None)
+        if boot_task and not boot_task.done():
+            boot_task.cancel()
+        self._cleanup_boot_stream(session_id)
         info = self._sessions.pop(session_id, None)
         if not info:
             return
@@ -629,10 +754,9 @@ class SessionManager:
         return entry
 
     async def delete_saved_session(self, saved_id: str) -> dict:
-        # Check existence first
-        entry = await persistence.find_saved_by_session_id(saved_id)
+        # Check existence first by saved_id
+        entry = await persistence.find_saved_by_saved_id(saved_id)
         if not entry:
-            # Try listing all — saved_id might not match session_id
             raise ValueError(f"Saved session {saved_id} not found")
         await persistence.delete_saved_session(saved_id)
         return entry
@@ -663,16 +787,14 @@ class SessionManager:
         self._sessions[session_id] = info
 
         # Build state image and recreate — they may have been destroyed (e.g. backend restart)
-        self._build_state_image(saved["scenario"], saved["state"], spec)
-        components = []
-        for component in info["running_components"]:
-            comp_spec = self._build_component_spec(session_id, component, spec)
-            components.append(comp_spec)
-
+        self._start_boot_stream(session_id)
+        spec = _load_json(self._spec_path(saved["scenario"], saved["state"]))
         try:
-            await self._backend.create_session(session_id, components)
+            await self._boot_session(session_id, saved["scenario"], saved["state"], spec, time.time())
         except Exception as e:
             logger.warning("Failed to recreate containers for recovered session %s: %s", session_id[:8], e)
+        finally:
+            self._cleanup_boot_stream(session_id)
 
         info["running"] = True
         self.start_log_stream(session_id)
@@ -684,7 +806,7 @@ class SessionManager:
 
     async def resume_session(self, saved_id: str) -> dict:
         """Resume a saved session, re-booting if needed."""
-        entry = await persistence.find_saved_by_session_id(saved_id)
+        entry = await persistence.find_saved_by_saved_id(saved_id)
         if not entry:
             # saved_id might be a direct key in the old file format
             raise ValueError(f"Saved session {saved_id} not found")
@@ -697,6 +819,7 @@ class SessionManager:
         if not info:
             # Re-create and re-boot
             await self.create_session(entry["scenario"], entry["state"], session_id)
+            await self.wait_for_boot(session_id)
             info = self._sessions[session_id]
 
             # Boot any additional components from saved list
@@ -710,6 +833,10 @@ class SessionManager:
                         raise RuntimeError(f"Failed to boot '{component}': {e}")
         else:
             info["last_heartbeat"] = time.time()
+            if not info.get("running"):
+                await self.ensure_containers(session_id)
+            if info.get("boot_status") == "booting":
+                await self.wait_for_boot(session_id)
 
         # Touch saved_at
         await persistence.save_session(
@@ -772,13 +899,15 @@ class SessionManager:
                 break
 
             try:
-                # --- detect supervisord vs direct container -----------------
-                use_supervisor = False
+                # --- detect log file location -----------------
+                log_path = None
                 try:
                     check = await self._backend.exec_in_component(
                         session_id, 'app',
                         ['sh', '-c',
-                         'test -f /var/log/supervisor/app.log && echo yes || echo no'],
+                         'if [ -f /var/log/supervisor/app.log ]; then echo /var/log/supervisor/app.log; '
+                         'elif [ -f /var/log/app/app.log ]; then echo /var/log/app/app.log; '
+                         'else echo none; fi'],
                         tty=False,
                     )
                     chunks = []
@@ -788,16 +917,17 @@ class SessionManager:
                             break
                         chunks.append(chunk)
                     await check.close()
-                    output = b''.join(chunks).decode(errors='replace').strip()
-                    use_supervisor = output == 'yes'
+                    result = b''.join(chunks).decode(errors='replace').strip()
+                    if result not in ('none', ''):
+                        log_path = result
                 except Exception:
                     pass
 
                 # --- pick stream source ------------------------------------
-                if use_supervisor:
+                if log_path:
                     stream_handle = await self._backend.exec_in_component(
                         session_id, 'app',
-                        ['tail', '-F', '/var/log/supervisor/app.log'],
+                        ['tail', '-F', log_path],
                         tty=False,
                     )
 

@@ -314,6 +314,8 @@ class FlyBackend:
         self,
         session_id: str,
         components: list[ComponentSpec],
+        on_progress=None,
+        image: Optional[str] = None,
     ) -> None:
         """Create Fly app + boot all component machines.
 
@@ -324,6 +326,8 @@ class FlyBackend:
         """
         async with self._client() as client:
             app_name = await self._ensure_app(session_id, client)
+            if on_progress:
+                on_progress("container", "Provisioning session app...")
 
             data_specs = [s for s in components if s.name != "app"]
             app_specs = [s for s in components if s.name == "app"]
@@ -331,10 +335,14 @@ class FlyBackend:
             # Phase 1: boot data components, collect private IPs
             ip_map: dict[str, str] = {}
             for spec in data_specs:
+                if on_progress:
+                    on_progress("container", f"Starting {spec.name}...")
                 await self._boot_machine(app_name, session_id, spec, client)
                 ip = await self._get_machine_private_ip(session_id, spec.name)
                 ip_map[spec.name] = ip
                 logger.info("%s private IPv6: %s", spec.name, ip)
+                if on_progress:
+                    on_progress(spec.name, f"{spec.name} ready")
 
             # Phase 2: rewrite .internal hostnames → [ipv6] in app env vars
             # DATABASE_URL / REDIS_URL use sc-{id8}-postgres.sc-{id8}.internal format
@@ -352,7 +360,11 @@ class FlyBackend:
 
             # Phase 3: boot app with patched env
             for spec in app_specs:
+                if on_progress:
+                    on_progress("app", "Starting application...")
                 await self._boot_machine(app_name, session_id, spec, client)
+                if on_progress:
+                    on_progress("app", "Application ready")
 
             # Cache app private IP for k6 TARGET_URL injection on first start_traffic call
             try:
