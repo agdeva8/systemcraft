@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -74,9 +75,13 @@ async def save_session(
 ) -> dict:
     """Persist a session snapshot."""
     saved_id = f"save_{session_id[:8]}"
+    if not label:
+        stamp = datetime.now().strftime("%b %d %H:%M")
+        base = concept_slug or scenario or "session"
+        label = f"{base} · {stamp}"
     entry = {
         "saved_id": saved_id,
-        "label": label or f"Session {session_id[:8]}",
+        "label": label,
         "session_id": session_id,
         "scenario": scenario,
         "state": state,
@@ -193,6 +198,33 @@ async def find_saved_by_session_id(session_id: str) -> Optional[dict]:
         cursor = await db.execute(
             "SELECT * FROM saved_sessions WHERE session_id=? LIMIT 1",
             (session_id,),
+        )
+        row = await cursor.fetchone()
+        return _row_to_session(row, cursor.description) if row else None
+
+
+async def find_saved_by_saved_id(saved_id: str) -> Optional[dict]:
+    """Find a saved session by its saved_id (primary key)."""
+    if _pg_enabled:
+        async with _pg_client() as client:
+            resp = await client.get(
+                "/saved_sessions",
+                params={
+                    "saved_id": f"eq.{saved_id}",
+                    "limit": "1",
+                },
+            )
+            if resp.status_code == 200:
+                rows = resp.json()
+                if rows:
+                    return rows[0]
+
+    # SQLite fallback
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cursor = await db.execute(
+            "SELECT * FROM saved_sessions WHERE saved_id=? LIMIT 1",
+            (saved_id,),
         )
         row = await cursor.fetchone()
         return _row_to_session(row, cursor.description) if row else None

@@ -35,8 +35,9 @@ COPY infra/images/url_shortener/term_service.py /term_service.py
 
 # Copy init script
 COPY infra/images/url_shortener/init.sh /init.sh
+COPY infra/images/url_shortener/preinit-postgres.sh /preinit-postgres.sh
 COPY infra/images/url_shortener/.zshrc /root/.zshrc
 COPY infra/images/url_shortener/.psqlrc /root/.psqlrc
-RUN chmod +x /init.sh
+RUN chmod +x /init.sh /preinit-postgres.sh
 
 ENTRYPOINT ["/init.sh"]

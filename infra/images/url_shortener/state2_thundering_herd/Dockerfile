@@ -12,3 +12,4 @@ ENV PG_MAX_CONNECTIONS=20 \
     CACHE_TTL=300
 
 COPY infra/shared/postgres/init.sql /docker-entrypoint-initdb.d/init.sql
+RUN /preinit-postgres.sh

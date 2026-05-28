@@ -21,3 +21,20 @@ __pycache__/
 mcp-server.log
 *.log
 /graphify-out/
+
+# Node
+node_modules/
+systemcraftUI-v2/dist/
+
+# Runtime / local state
+backend/systemcraft.db
+backend/saved_sessions.json
+
+# Scratch e2e test files (root-level)
+e2e_*.js
+e2e_*.png
+e2e_*.jpg
+
+# Claude Code local config
+.claude/settings.json
+.claude/worktrees/

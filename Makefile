@@ -10,7 +10,7 @@ dev-backend:
 	cd backend && uvicorn main:app --reload --port 8001
 
 dev-ui:
-	cd systemcraftUI && npm run dev
+	cd systemcraftUI-v2 && npm run dev
 
 clean:
 	docker rm -f $$(docker ps -aq --filter 'name=sc_' 2>/dev/null) 2>/dev/null; echo 'done'

@@ -1,0 +1,73 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html, body, #root {
+    height: 100%;
+  }
+  body {
+    background: #161922;
+    color: #f0f2f8;
+    overflow-x: hidden;
+    font-family: 'IBM Plex Sans', system-ui, sans-serif;
+  }
+  #root {
+    display: flex;
+    flex-direction: column;
+  }
+
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: #303650; border-radius: 3px; }
+  ::-webkit-scrollbar-thumb:hover { background: #3d4459; }
+}
+
+@keyframes dashflow {
+  to { stroke-dashoffset: -20; }
+}
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+@keyframes flashCell {
+  0% { background: transparent; }
+  25% { background: var(--flash-bg); }
+  100% { background: transparent; }
+}
+@keyframes bdp {
+  0% { opacity: 0.3; }
+  50% { opacity: 1; }
+  100% { opacity: 0.3; }
+}
+
+/* react-flow controls dark theme */
+.react-flow__controls {
+  display: flex;
+  flex-direction: column;
+  width: fit-content;
+  background: #222639;
+  border: 1px solid #303650;
+  border-radius: 6px;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+  overflow: hidden;
+}
+.react-flow__controls-button {
+  width: 28px;
+  height: 28px;
+  background: #222639;
+  border-bottom: 1px solid #262b3d;
+  color: #8088a8;
+  padding: 0;
+}
+.react-flow__controls-button:hover {
+  background: #282d40;
+  color: #f0f2f8;
+}
+.react-flow__controls-button svg {
+  fill: #8088a8;
+  width: 12px;
+  height: 12px;
+}
+.react-flow__controls-button:hover svg { fill: #f0f2f8; }
+.react-flow__controls-button:last-child { border-bottom: none; }

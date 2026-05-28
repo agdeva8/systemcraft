@@ -5,9 +5,9 @@ SHELVES = [
         "sub": "Read-path scaling — when one slow query melts the database",
         "concepts": [
             {"slug": "cache-aside", "title": "Cache-Aside Pattern", "desc": "App misses cache → reads DB → writes back. The default read pattern.", "tier": "T1", "stack": ["redis", "postgres"], "scenario": "url_shortener", "state": "state0_baseline", "vehicle": "URL Shortener", "enabled": True, "disabledMsg": ""},
-            {"slug": "thundering-herd", "title": "Thundering Herd", "desc": "TTLs expire in lockstep. 500 requests slam Postgres at the same instant.", "tier": "T2", "stack": ["redis", "ttl-jitter"], "scenario": "url_shortener", "state": "state2_thundering_herd", "vehicle": "URL Shortener", "enabled": True, "disabledMsg": ""},
-            {"slug": "hot-key", "title": "Hot Key Problem", "desc": "One viral key gets 80% of traffic. Redis CPU saturates a single core.", "tier": "T3", "stack": ["redis", "l1-cache"], "scenario": "url_shortener", "state": "state3_hotkey", "vehicle": "URL Shortener", "enabled": True, "disabledMsg": ""},
-            {"slug": "connection-pool-exhaustion", "title": "Connection Pool Exhaustion", "desc": "max_connections saturated. Requests queue. CPU stays calm.", "tier": "T1", "stack": ["postgres"], "scenario": "url_shortener", "state": "state0_baseline", "vehicle": "URL Shortener", "enabled": True, "disabledMsg": ""},
+            {"slug": "thundering-herd", "title": "Thundering Herd", "desc": "TTLs expire in lockstep. 500 requests slam Postgres at the same instant.", "tier": "T2", "stack": ["redis", "ttl-jitter"], "scenario": "url_shortener", "state": "state2_thundering_herd", "vehicle": "URL Shortener", "enabled": False, "disabledMsg": "Coming soon"},
+            {"slug": "hot-key", "title": "Hot Key Problem", "desc": "One viral key gets 80% of traffic. Redis CPU saturates a single core.", "tier": "T3", "stack": ["redis", "l1-cache"], "scenario": "url_shortener", "state": "state3_hotkey", "vehicle": "URL Shortener", "enabled": False, "disabledMsg": "Coming soon"},
+            {"slug": "connection-pool-exhaustion", "title": "Connection Pool Exhaustion", "desc": "max_connections saturated. Requests queue. CPU stays calm.", "tier": "T1", "stack": ["postgres"], "scenario": "url_shortener", "state": "state0_baseline", "vehicle": "URL Shortener", "enabled": False, "disabledMsg": "Coming soon"},
         ],
     },
     {

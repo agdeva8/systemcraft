@@ -82,8 +82,13 @@ EOFPGSUP
 
 # Write app env to a file — sourced by the app command so supervisord never
 # has to parse environment= values with special characters (://, etc.)
+# All-in-one Docker container: postgres is always on localhost (never Fly .internal)
+DB_URL="${DATABASE_URL:-postgresql://postgres:postgres@localhost:5432/urlshortener}"
+if echo "$DB_URL" | grep -q '\.internal'; then
+    DB_URL="postgresql://postgres:postgres@localhost:5432/urlshortener"
+fi
 cat > /etc/app_env <<EOFENV
-export DATABASE_URL="${DATABASE_URL:-postgresql://postgres:postgres@localhost:5432/urlshortener}"
+export DATABASE_URL="${DB_URL}"
 export DB_POOL_SIZE="${DB_POOL_SIZE:-5}"
 export DB_MAX_OVERFLOW="${DB_MAX_OVERFLOW:-0}"
 export REDIS_URL="${REDIS_URL:-}"

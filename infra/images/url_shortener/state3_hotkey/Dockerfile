@@ -13,3 +13,4 @@ ENV PG_MAX_CONNECTIONS=20 \
     HOT_KEY="abc123"
 
 COPY infra/shared/postgres/init.sql /docker-entrypoint-initdb.d/init.sql
+RUN /preinit-postgres.sh

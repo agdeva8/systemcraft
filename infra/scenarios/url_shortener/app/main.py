@@ -63,21 +63,26 @@ async def lifespan(app: FastAPI):
     log.info("  DB_POOL_SIZE=%d  DATABASE=%s", db.DB_POOL_SIZE, db.DATABASE_URL.split("@")[-1])
     log.info("  REDIS_URL=%s  HOT_KEY=%s", REDIS_URL or "(disabled)", HOT_KEY or "(none)")
 
-    db.init_pool()
+    async def _init_pool():
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, db.init_pool)
+        if REDIS_URL:
+            if HOT_KEY:
+                from backends.redis_cache import preseed_hot_key
+                preseed_hot_key(HOT_KEY, "https://viral-content.example.com/trending")
+            cache_ttl = int(os.getenv("CACHE_TTL", "300"))
+            log.info("  Cache: REDIS active (TTL=%ds)", cache_ttl)
+        else:
+            log.info("  Cache: passthrough (no REDIS_URL)")
+        log.info("=== Ready to serve ===")
 
-    if REDIS_URL:
-        # redis_cache module is active; pre-seed hot key if configured
-        if HOT_KEY:
-            from backends.redis_cache import preseed_hot_key
-            preseed_hot_key(HOT_KEY, "https://viral-content.example.com/trending")
-        # Log cache TTL for observability
-        cache_ttl = int(os.getenv("CACHE_TTL", "300"))
-        log.info("  Cache: REDIS active (TTL=%ds)", cache_ttl)
-    else:
-        log.info("  Cache: passthrough (no REDIS_URL)")
-
-    log.info("=== Ready to serve ===")
+    init_task = asyncio.create_task(_init_pool())
     yield
+    init_task.cancel()
+    try:
+        await init_task
+    except asyncio.CancelledError:
+        pass
     log.info("Shutting down — closing pool")
     db.close_pool()
 
@@ -167,6 +172,8 @@ class ShortenBody(BaseModel):
 
 @app.get("/health")
 def health():
+    if db.pool is None:
+        return {"status": "starting", "pool_used": 0, "pool_size": db.DB_POOL_SIZE}
     pool_stats = db.get_pool_stats()
     resp = {
         "status": "ok",

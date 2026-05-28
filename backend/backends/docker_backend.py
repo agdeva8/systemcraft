@@ -14,7 +14,7 @@ import json
 import logging
 import os
 import time
-from typing import Any, AsyncIterator, Optional
+from typing import Any, AsyncIterator, Callable, Optional
 
 import httpx
 
@@ -28,6 +28,7 @@ from session_backend import (
     NetworkError,
     QuotaExceededError,
     SessionBackend,
+    SessionBackendError,
     SessionHealth,
     ComponentHealth,
 )
@@ -288,14 +289,78 @@ class DockerBackend:
             try:
                 data = await self._api("GET", f"/containers/{cname}/json", client)
             except Exception:
-                await asyncio.sleep(1.0)
+                await asyncio.sleep(0.3)
                 continue
             if "message" in data and "No such container" in str(data.get("message", "")):
                 raise ComponentBootError(f"session container does not exist")
             if data.get("State", {}).get("Running"):
                 return
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(0.3)
         raise ComponentBootError(f"session container did not start within {timeout}s")
+
+    async def _wait_for_postgres(
+        self,
+        session_id: str,
+        timeout: float = 45.0,
+        on_progress: Optional[Callable[[str, str], None]] = None,
+    ) -> None:
+        """Wait until postgres accepts connections."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                check = await self._exec_cmd(
+                    session_id,
+                    ["su", "-", "postgres", "-c", "psql -d urlshortener -c 'SELECT 1' -t"],
+                )
+                if "1" in check:
+                    return
+            except ComponentNotFoundError:
+                raise
+            except Exception:
+                pass
+            if on_progress:
+                on_progress("postgres", "Waiting for postgres")
+            await asyncio.sleep(0.4)
+        raise ComponentBootError("postgres did not become ready in time")
+
+    async def _wait_for_app(
+        self,
+        session_id: str,
+        timeout: float = 120.0,
+        on_progress: Optional[Callable[[str, str], None]] = None,
+    ) -> None:
+        """Wait until the app health endpoint responds with status ok."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                status = await self._exec_cmd(
+                    session_id,
+                    ["supervisorctl", "status", "app"],
+                )
+                if status and "FATAL" in status:
+                    await self._exec_cmd(session_id, ["supervisorctl", "restart", "app"])
+                    await asyncio.sleep(2.0)
+                    continue
+                out = await self._exec_cmd(
+                    session_id,
+                    ["curl", "-sf", "--max-time", "3", "http://127.0.0.1:8080/health"],
+                )
+                if out.strip() and '"status"' in out:
+                    if '"ok"' in out or '"starting"' in out:
+                        return
+            except ComponentNotFoundError:
+                raise
+            except Exception:
+                pass
+            if on_progress:
+                on_progress("app", "Starting app server")
+            await asyncio.sleep(0.5)
+        log_tail = await self._exec_cmd(
+            session_id,
+            ["tail", "-15", "/var/log/supervisor/app.log"],
+        )
+        detail = log_tail.strip().splitlines()[-1] if log_tail and log_tail.strip() else "no app logs"
+        raise ComponentBootError(f"app did not become ready in time — {detail[:120]}")
 
     async def ensure_running(self, session_id: str) -> bool:
         """Ensure the session container is running. Start it if stopped.
@@ -316,13 +381,12 @@ class DockerBackend:
                 container_id = data.get("Id", cname)
                 await self._api("POST", f"/containers/{container_id}/start", client)
                 await self._wait_running(session_id, client)
-                # Wait for services to come back up
                 try:
-                    await self._wait_for_service(session_id, "postgres", client, timeout=30.0)
+                    await self._wait_for_postgres(session_id, timeout=30.0)
                 except ComponentBootError:
                     pass
                 try:
-                    await self._wait_for_service(session_id, "app", client, timeout=20.0)
+                    await self._wait_for_app(session_id, timeout=20.0)
                 except ComponentBootError:
                     pass
                 return True
@@ -378,6 +442,8 @@ class DockerBackend:
         self,
         session_id: str,
         components: list[ComponentSpec],
+        on_progress: Optional[Callable[[str, str], None]] = None,
+        image: Optional[str] = None,
     ) -> None:
         """Create ONE supervisord container for the session.
 
@@ -387,10 +453,14 @@ class DockerBackend:
         if not components:
             raise ComponentBootError("no components provided")
 
+        def emit(step: str, message: str) -> None:
+            if on_progress:
+                on_progress(step, message)
+
         # Merge all component env and ports into a session-level spec
         merged_env: dict[str, str] = {}
         merged_ports: dict[str, Optional[int]] = {}
-        session_spec = components[0]  # primary spec (image, memory, etc.)
+        session_spec = next((s for s in components if s.name == "app"), components[0])
 
         for spec in components:
             merged_env.update(spec.env)
@@ -398,20 +468,24 @@ class DockerBackend:
 
         session_spec.env = merged_env
         session_spec.ports = merged_ports
+        if image:
+            session_spec.image = image
         session_spec.name = "session"
         session_spec.hostname = session_id[:12]
 
         async with self._client() as client:
+            emit("image", "Pulling container image")
             await self._pull_image(session_spec.image, client)
+            emit("container", "Creating session container")
             container_id = await self._create_container(session_id, session_spec, client)
+            emit("starting", "Starting container")
             await self._api("POST", f"/containers/{container_id}/start", client)
             await self._wait_running(session_id, client)
-
-            # Postgres and app service health checks skipped.
-            # These containers run postgres directly (no supervisord), so
-            # supervisorctl status would always time out. Port-based liveness
-            # is handled by the health/metrics endpoints.
-            logger.info("Skipping supervisorctl health checks (postgres runs directly, not under supervisord)")
+            emit("postgres", "Bringing up postgres")
+            await self._wait_for_postgres(session_id, on_progress=emit)
+            emit("app", "Starting app server")
+            await self._wait_for_app(session_id, on_progress=emit)
+            emit("ready", "All services healthy")
 
             logger.info("Session container %s running (id=%s)", session_id[:8], container_id[:12])
 

@@ -96,6 +96,34 @@ async def _read_cpu(backend, session_id: str, component: str) -> Optional[float]
     return round(max(0.0, min(cpu_pct, 100.0)), 1)
 
 
+async def _fetch_app_metrics(
+    backend, session_id: str, app_port: Optional[int], app_host: str = "localhost"
+) -> Optional[str]:
+    """Fetch Prometheus text from the app, via host port or in-container curl."""
+    import httpx
+
+    if app_port is not None:
+        for attempt in range(3):
+            try:
+                async with httpx.AsyncClient(timeout=3.0) as client:
+                    resp = await client.get(f"http://{app_host}:{app_port}/metrics")
+                    if resp.status_code == 200 and resp.text.strip():
+                        return resp.text
+            except Exception:
+                if attempt < 2:
+                    await asyncio.sleep(0.5)
+
+    raw = await _exec_in_backend(
+        backend,
+        session_id,
+        "session",
+        ["curl", "-sf", "--max-time", "2", "http://127.0.0.1:8080/metrics"],
+    )
+    if raw and "http_request" in raw:
+        return raw
+    return None
+
+
 async def collect(backend, session_id: str, app_port: Optional[int] = None, app_host: str = "localhost") -> dict:
     """Collect metrics from the app container via its /metrics endpoint.
     app_host defaults to localhost (Docker). On Fly, pass the app's private IPv6."""
@@ -118,17 +146,7 @@ async def collect(backend, session_id: str, app_port: Optional[int] = None, app_
         return {"error": "containers not ready", "ts": ts}
     _dead_until.pop(dead_key, None)
 
-    import httpx
-    raw = None
-    for attempt in range(3):
-        try:
-            async with httpx.AsyncClient(timeout=3.0) as client:
-                resp = await client.get(f"http://{app_host}:{app_port}/metrics")
-                raw = resp.text
-            break
-        except Exception:
-            if attempt < 2:
-                await asyncio.sleep(0.5)
+    raw = await _fetch_app_metrics(backend, session_id, app_port, app_host)
     if raw is None:
         return {"error": "app metrics unreachable", "ts": ts}
 
