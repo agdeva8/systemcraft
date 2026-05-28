@@ -12,13 +12,8 @@ zstyle ':completion:*' list-colors "${(s.:.)LS_COLORS}"
 zstyle ':completion:*' matcher-list 'm:{a-z}={A-Za-z}' 'r:|[._-]=* r:|=*' 'l:|=* r:|=*'
 zstyle ':completion:*:descriptions' format '%F{yellow}-- %d --%f'
 
-# Prompt with git branch
-autoload -Uz vcs_info
-precmd() { vcs_info }
-zstyle ':vcs_info:git:*' formats ' %F{magenta}(%b)%f'
-setopt prompt_subst
-PROMPT='%F{green}%n%f%F{white}@%f%F{cyan}%m%f %F{yellow}%~%f${vcs_info_msg_0_}
-%F{white}❯%f '
+# Prompt
+PROMPT='%F{cyan}%m%f %F{yellow}%~%f %F{white}❯%f '
 
 # Plugins (Debian package paths)
 [[ -f /usr/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh ]] && \

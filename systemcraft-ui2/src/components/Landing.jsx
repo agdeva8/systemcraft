@@ -1,3 +1,432 @@
-export default function Landing() {
-  return <div>Landing</div>
+import { useState } from 'react'
+import { C } from '../theme'
+import { ALL_CONCEPTS as STATIC_ALL_CONCEPTS } from '../data'
+
+// Color-coded tech tag palette
+const TECH_COLORS = {
+  redis:         { bg: 'rgba(220,38,38,0.12)',  border: 'rgba(220,38,38,0.28)',  text: '#fca5a5' },
+  kafka:         { bg: 'rgba(37,99,235,0.12)',   border: 'rgba(37,99,235,0.28)',   text: '#93c5fd' },
+  postgres:      { bg: 'rgba(3,105,161,0.12)',   border: 'rgba(3,105,161,0.28)',   text: '#7dd3fc' },
+  cassandra:     { bg: 'rgba(124,58,237,0.12)',  border: 'rgba(124,58,237,0.28)',  text: '#c4b5fd' },
+  elasticsearch: { bg: 'rgba(5,150,105,0.12)',   border: 'rgba(5,150,105,0.28)',   text: '#6ee7b7' },
+  s3:            { bg: 'rgba(217,119,6,0.12)',   border: 'rgba(217,119,6,0.28)',   text: '#fcd34d' },
+  flink:         { bg: 'rgba(180,83,9,0.12)',    border: 'rgba(180,83,9,0.28)',    text: '#fed7aa' },
+  queue:         { bg: 'rgba(234,88,12,0.12)',   border: 'rgba(234,88,12,0.28)',   text: '#fdba74' },
+  queues:        { bg: 'rgba(234,88,12,0.12)',   border: 'rgba(234,88,12,0.28)',   text: '#fdba74' },
+  lua:           { bg: 'rgba(22,163,74,0.12)',   border: 'rgba(22,163,74,0.28)',   text: '#86efac' },
+  api:           { bg: 'rgba(99,102,241,0.12)',  border: 'rgba(99,102,241,0.28)',  text: '#a5b4fc' },
+}
+const techStyle = (tag) => TECH_COLORS[tag.toLowerCase()] || { bg: C.bg3, border: C.line2, text: C.ink3 }
+
+// Tier metadata
+const TIER_INFO = {
+  T1: { label: 'Beginner',      color: C.ok },
+  T2: { label: 'Intermediate',  color: C.warn },
+  T3: { label: 'Advanced',      color: C.accent },
+}
+
+function TabBar({ tabs, value, onChange }) {
+  return (
+    <div className="flex">
+      {tabs.map((tab, i) => (
+        <button
+          key={tab}
+          onClick={() => onChange(i)}
+          className={`font-mono text-[0.75rem] tracking-[0.04em] px-4 py-2.5 border-b-2 transition-colors ${
+            value === i
+              ? 'border-accent text-ink1'
+              : 'border-transparent text-ink4 hover:text-ink2'
+          }`}
+        >
+          {tab}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function TechTag({ tag }) {
+  const s = techStyle(tag)
+  return (
+    <span
+      className="font-mono text-[0.5625rem] whitespace-nowrap rounded-md px-1.5 py-px inline-block"
+      style={{ color: s.text, background: s.bg, border: `1px solid ${s.border}` }}
+    >
+      {tag}
+    </span>
+  )
+}
+
+function ConceptCard({ c, onLaunch }) {
+  const tier = TIER_INFO[c.tier]
+  const disabled = c.enabled === false
+  const tierColor = tier?.color || C.ink3
+
+  const card = (
+    <button
+      onClick={disabled ? undefined : () => onLaunch(c)}
+      disabled={disabled}
+      className={`text-left rounded-2xl p-4 flex flex-col gap-1.5 h-full transition-colors duration-150 ${
+        disabled
+          ? 'opacity-45 cursor-not-allowed'
+          : 'cursor-pointer hover:bg-bg2'
+      }`}
+      style={{
+        background: C.bg1,
+        border: `1px solid ${C.line1}`,
+      }}
+      onMouseEnter={disabled ? undefined : (e) => {
+        e.currentTarget.style.borderColor = C.accentLine
+      }}
+      onMouseLeave={(e) => {
+        e.currentTarget.style.borderColor = C.line1
+      }}
+    >
+      <div className="flex justify-between items-center">
+        <div
+          className="font-mono text-[0.5625rem] rounded px-1.5 py-1 cursor-help"
+          style={{
+            color: tierColor,
+            border: `1px solid ${tierColor}44`,
+          }}
+          title={`${c.tier} — ${tier?.label}`}
+        >
+          {c.tier}
+        </div>
+        {disabled ? (
+          <div className="font-mono text-[0.625rem] text-ink4">Soon</div>
+        ) : (
+          <div className="font-mono text-[0.625rem] text-ink4">→</div>
+        )}
+      </div>
+      <div className="text-[0.9375rem] font-medium text-ink1 leading-[1.3]">{c.title}</div>
+      <div className="line-clamp-3 text-[0.8125rem] text-ink3 leading-[1.55] flex-1">{c.desc}</div>
+      <div className="flex flex-wrap gap-1 pt-2" style={{ borderTop: `1px solid ${C.line1}` }}>
+        {c.stack.map(s => <TechTag key={s} tag={s} />)}
+      </div>
+    </button>
+  )
+
+  return disabled ? (
+    <div title={c.disabledMsg}>{card}</div>
+  ) : card
+}
+
+function TechCard({ tech, onLaunch }) {
+  const concept = STATIC_ALL_CONCEPTS.find(c => c.slug === tech.launchSlug)
+  const disabled = tech.enabled === false
+
+  const card = (
+    <div
+      className="rounded-2xl p-5 flex flex-col gap-4 h-full transition-colors duration-150"
+      style={{
+        background: C.bg1,
+        border: `1px solid ${C.line1}`,
+        opacity: disabled ? 0.45 : 1,
+      }}
+      onMouseEnter={disabled ? undefined : (e) => {
+        e.currentTarget.style.borderColor = tech.color + '55'
+      }}
+      onMouseLeave={(e) => {
+        e.currentTarget.style.borderColor = C.line1
+      }}
+    >
+      <div className="flex items-start gap-3">
+        <div
+          className="w-10 h-10 rounded-xl shrink-0 flex items-center justify-center text-[1.25rem]"
+          style={{ background: tech.color + '18', border: `1px solid ${tech.color}33` }}
+        >
+          {tech.emoji}
+        </div>
+        <div>
+          <div className="text-base font-medium text-ink1">{tech.name}</div>
+          <div className="text-[0.8125rem] text-ink3 leading-[1.4] mt-0.5">{tech.tagline}</div>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        {tech.facts.map((f, i) => (
+          <div key={i} className="flex gap-2 items-start">
+            <div
+              className="w-1 h-1 rounded-full shrink-0 mt-[0.6rem]"
+              style={{ background: tech.color }}
+            />
+            <div className="text-[0.8125rem] text-ink2 leading-[1.5]">{f}</div>
+          </div>
+        ))}
+      </div>
+
+      <div className="flex flex-wrap gap-1">
+        {tech.concepts.slice(0, 4).map(slug => {
+          const c = STATIC_ALL_CONCEPTS.find(x => x.slug === slug)
+          return c ? <TechTag key={slug} tag={c.title.length > 20 ? slug.replace(/-/g, ' ') : c.title} /> : null
+        })}
+        {tech.concepts.length > 4 && (
+          <span
+            className="font-mono text-[0.5625rem] rounded-md px-1.5 py-px inline-block"
+            style={{ color: C.ink4, background: C.bg2, border: `1px solid ${C.line1}` }}
+          >
+            +{tech.concepts.length - 4} more
+          </span>
+        )}
+      </div>
+
+      <button
+        onClick={disabled ? undefined : () => concept && onLaunch(concept)}
+        disabled={disabled}
+        className={`mt-auto font-mono text-[0.6875rem] rounded-lg px-4 py-2 text-center transition-colors duration-150 ${
+          disabled ? 'cursor-not-allowed text-ink4' : 'cursor-pointer'
+        }`}
+        style={{
+          color: disabled ? C.ink4 : tech.color,
+          background: disabled ? C.bg2 : tech.color + '14',
+          border: `1px solid ${disabled ? C.line1 : tech.color + '33'}`,
+        }}
+        onMouseEnter={disabled ? undefined : (e) => {
+          e.currentTarget.style.background = tech.color + '26'
+        }}
+        onMouseLeave={disabled ? undefined : (e) => {
+          e.currentTarget.style.background = tech.color + '14'
+        }}
+      >
+        Practice → {tech.concepts.length} concept{tech.concepts.length !== 1 ? 's' : ''}
+      </button>
+    </div>
+  )
+
+  return disabled ? (
+    <div title={tech.disabledMsg}>{card}</div>
+  ) : card
+}
+
+export default function Landing({ onLaunch, catalog }) {
+  const SHELVES = catalog?.shelves ?? []
+  const SCENARIOS = catalog?.scenarios ?? []
+  const TECHNOLOGIES = catalog?.technologies ?? []
+  const ALL_CONCEPTS = catalog?.all_concepts ?? []
+
+  const [tab, setTab] = useState(0)
+  const totalConcepts = SHELVES.reduce((a, s) => a + s.concepts.length, 0)
+  const firstConcept = SHELVES[0]?.concepts[0]
+
+  return (
+    <div className="flex-1 overflow-y-auto flex flex-col">
+      {/* Hero */}
+      <div className="grid grid-cols-1 lg:grid-cols-[1.4fr_1fr] gap-8 lg:gap-16 px-6 sm:px-10 lg:px-16 py-10 lg:py-16 border-b border-line1 items-center">
+        <div className="flex flex-col gap-6">
+          <div className="flex items-center gap-3">
+            <div className="w-1.5 h-1.5 rounded-full" style={{ background: C.ok, boxShadow: `0 0 8px ${C.ok}` }} />
+            <div className="font-mono text-[0.6875rem] text-ink3 tracking-[0.08em] uppercase">
+              live infrastructure · docker
+            </div>
+          </div>
+
+          <h1 className="text-ink1 leading-[1.04] text-[2rem] sm:text-[2.5rem] lg:text-[3.25rem] font-medium tracking-tight">
+            Real Docker infrastructure.<br />
+            <span className="text-ink3">Engineered to break.</span>
+          </h1>
+
+          <div className="flex flex-col gap-2.5">
+            {[
+              'Boot broken infrastructure. Watch real metrics turn red.',
+              'Form a hypothesis. Get a Socratic question back (never an answer).',
+              'Edit real code in the editor. Verify the fix holds.',
+            ].map(line => (
+              <div key={line} className="flex items-start gap-3">
+                <div className="w-1 h-1 rounded-full bg-accent shrink-0 mt-[0.6rem]" />
+                <div className="text-[0.9375rem] text-ink2 leading-[1.55]">{line}</div>
+              </div>
+            ))}
+          </div>
+
+          {/* Primary CTA */}
+          <div className="flex items-center gap-4 flex-wrap">
+            <button
+              onClick={() => firstConcept && onLaunch(firstConcept)}
+              className="inline-flex items-center gap-3 font-mono text-[0.875rem] font-medium text-bg0 rounded-xl px-6 py-3 cursor-pointer border-none transition-all duration-150 hover:opacity-90 hover:-translate-y-px"
+              style={{ background: C.accent, boxShadow: `0 4px 20px ${C.accent}44` }}
+            >
+              Start learning →
+            </button>
+            <div className="font-mono text-[0.6875rem] text-ink4">
+              {totalConcepts} concepts · {SCENARIOS.length} scenarios · no setup needed
+            </div>
+          </div>
+        </div>
+
+        {/* Mini arch preview */}
+        <div
+          className="hidden lg:flex flex-col items-center justify-center rounded-2xl aspect-[4/3] overflow-hidden relative"
+          style={{
+            border: `1px solid ${C.line2}`,
+            background: C.bg1,
+            backgroundImage: `repeating-linear-gradient(135deg, ${C.line1}, ${C.line1} 8px, ${C.bg2} 8px, ${C.bg2} 16px)`,
+          }}
+        >
+          <div className="flex items-center gap-0 p-6">
+            {['client', 'app', 'postgres'].map((n, i) => (
+              <div key={n} className="flex items-center">
+                <div
+                  className="px-3 py-2 rounded-lg text-center"
+                  style={{
+                    background: C.bg1,
+                    border: `1px solid ${i === 2 ? C.crit + '66' : C.ok + '44'}`,
+                    boxShadow: i === 2 ? `0 0 12px ${C.crit}22` : 'none',
+                  }}
+                >
+                  <div className="font-mono text-[0.5625rem] text-ink3">{n}</div>
+                </div>
+                {i < 2 && (
+                  <div className="w-7 h-px mx-1 relative" style={{ background: i === 1 ? C.crit + '66' : C.line2 }}>
+                    <div
+                      className="absolute -right-px -top-[3px] w-0 h-0"
+                      style={{
+                        borderTop: '3px solid transparent',
+                        borderBottom: '3px solid transparent',
+                        borderLeft: `5px solid ${i === 1 ? C.crit : C.line2}`,
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+          <div className="font-mono text-[0.5625rem] text-crit flex items-center gap-1.5">
+            <div className="w-1 h-1 rounded-full animate-[pulse-dot_1.5s_ease-in-out_infinite]" style={{ background: C.crit }} />
+            94/100 connections saturated
+          </div>
+        </div>
+      </div>
+
+      {/* Loop steps */}
+      <div className="px-6 sm:px-10 lg:px-16 py-3.5 border-b border-line1 bg-bg1">
+        <div className="flex items-center flex-wrap gap-0">
+          {['Boot broken infra', 'Watch metrics turn red', 'Form hypothesis', 'Socratic question back', 'Apply fix in editor', 'Verify → advance'].map((step, i, arr) => (
+            <div key={step} className="flex items-center">
+              <div className="flex items-center gap-2 px-3 py-1.5">
+                <div
+                  className="w-5 h-5 rounded-full flex items-center justify-center font-mono text-[0.5rem] shrink-0"
+                  style={{ background: C.bg2, border: `1px solid ${C.line2}`, color: C.ink3 }}
+                >
+                  {i + 1}
+                </div>
+                <div className="text-[0.8125rem] text-ink2">{step}</div>
+              </div>
+              {i < arr.length - 1 && <div className="text-ink4 text-xs">→</div>}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Tabs */}
+      <div className="border-b border-line1 bg-bg0 sticky top-0 z-20 px-6 sm:px-10 lg:px-16 flex items-center">
+        <TabBar tabs={['By Concept', 'By Scenario', 'By Technology']} value={tab} onChange={setTab} />
+        <div className="ml-auto flex items-center gap-4">
+          {/* Tier legend */}
+          {tab === 0 && (
+            <div className="hidden md:flex items-center gap-4">
+              {Object.entries(TIER_INFO).map(([t, { label, color }]) => (
+                <div key={t} className="flex items-center gap-1.5">
+                  <div className="w-1.5 h-1.5 rounded-full" style={{ background: color }} />
+                  <div className="font-mono text-[0.5625rem] text-ink4">{t} = {label}</div>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="font-mono text-[0.625rem] text-ink4 hidden sm:block pl-4" style={{ borderLeft: `1px solid ${C.line2}` }}>
+            {tab === 0 && `${totalConcepts} concepts · ${SHELVES.length} groups`}
+            {tab === 1 && `${SCENARIOS.length} scenarios`}
+            {tab === 2 && `${TECHNOLOGIES.length} technologies`}
+          </div>
+        </div>
+      </div>
+
+      {/* Content */}
+      <div className="px-6 sm:px-10 lg:px-16 py-10 flex-1">
+
+        {/* By Concept */}
+        {tab === 0 && (
+          <div className="flex flex-col gap-12">
+            {SHELVES.map(shelf => (
+              <div key={shelf.id}>
+                <div className="flex items-baseline justify-between gap-4 mb-5 pb-3" style={{ borderBottom: `1px solid ${C.line1}` }}>
+                  <div>
+                    <h2 className="text-2xl font-medium text-ink1">{shelf.title}</h2>
+                    <div className="text-sm text-ink3 mt-1">{shelf.sub}</div>
+                  </div>
+                  <div className="font-mono text-[0.625rem] text-ink4 whitespace-nowrap hidden sm:block">
+                    {shelf.concepts.length} concepts
+                  </div>
+                </div>
+                {/* 3-column grid at wide viewports, uniform card height */}
+                <div className="grid gap-3 items-stretch" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))' }}>
+                  {shelf.concepts.map(c => <ConceptCard key={c.slug} c={c} onLaunch={onLaunch} />)}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* By Scenario */}
+        {tab === 1 && (
+          <div className="rounded-2xl overflow-hidden" style={{ border: `1px solid ${C.line1}`, background: C.bg1 }}>
+            <div
+              className="hidden md:grid px-5 py-3 font-mono text-[0.625rem] text-ink4 tracking-[0.06em] uppercase border-b border-line1"
+              style={{ gridTemplateColumns: '56px 1.4fr 1.8fr 1fr 80px', background: C.bg0 }}
+            >
+              <span>#</span><span>Scenario</span><span>Vehicle</span><span>Stack</span><span className="text-right">States</span>
+            </div>
+            {SCENARIOS.map(sc => {
+              const disabled = sc.enabled === false
+              const row = (
+                <button
+                  key={sc.id}
+                  onClick={disabled ? undefined : () => onLaunch({ scenario: sc.id, slug: sc.target, title: sc.name, vehicle: sc.vehicle, state: 'state0_baseline', tier: 'T1', stack: sc.stack })}
+                  disabled={disabled}
+                  className={`w-full text-left grid grid-cols-1 md:grid-cols-[56px_1.4fr_1.8fr_1fr_80px] gap-2 px-5 py-4 items-center border-b border-line1 last:border-b-0 transition-colors duration-150 ${
+                    disabled ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer hover:bg-bg2'
+                  }`}
+                  style={{ background: 'transparent' }}
+                >
+                  <div className="font-mono text-[0.75rem] text-ink4">{sc.num}</div>
+                  <div className="text-[0.9375rem] font-medium text-ink1">{sc.name}</div>
+                  <div className="text-[0.8125rem] text-ink3">{sc.vehicle}</div>
+                  <div className="flex flex-wrap gap-1">
+                    {sc.stack.map(s => <TechTag key={s} tag={s} />)}
+                  </div>
+                  <div className="flex items-center gap-2 md:justify-end">
+                    <div className="font-mono text-[0.75rem] text-ink3">{sc.states} states</div>
+                    {disabled && (
+                      <span className="font-mono text-[0.5625rem] h-5 rounded px-1.5 py-0.5" style={{ color: C.ink4, background: C.bg2, border: `1px solid ${C.line1}` }}>
+                        Coming soon
+                      </span>
+                    )}
+                  </div>
+                </button>
+              )
+              return disabled ? (
+                <div key={sc.id} title={sc.disabledMsg}>{row}</div>
+              ) : row
+            })}
+          </div>
+        )}
+
+        {/* By Technology */}
+        {tab === 2 && (
+          <div>
+            <div className="mb-8">
+              <h2 className="text-2xl font-medium text-ink1 mb-1.5">Practice by technology</h2>
+              <div className="text-[0.9375rem] text-ink3 max-w-[600px]">
+                Pick a datastore. Learn what breaks it, why, and how to fix it — through live failure on real infrastructure.
+              </div>
+            </div>
+            <div className="grid gap-4 items-stretch" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))' }}>
+              {TECHNOLOGIES.map(tech => <TechCard key={tech.id} tech={tech} onLaunch={onLaunch} />)}
+            </div>
+          </div>
+        )}
+
+      </div>
+    </div>
+  )
 }

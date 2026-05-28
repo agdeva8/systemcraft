@@ -1,5 +1,5 @@
-\set PROMPT1 'postgres> '
-\set PROMPT2 'postgres> '
+\set PROMPT1 'sql> '
+\set PROMPT2 'sql> '
 \set HISTFILE ~/.psql_history
 \pset null 'NULL'
 \encoding utf8

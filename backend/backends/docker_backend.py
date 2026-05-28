@@ -407,15 +407,11 @@ class DockerBackend:
             await self._api("POST", f"/containers/{container_id}/start", client)
             await self._wait_running(session_id, client)
 
-            # Wait for postgres and app to be healthy
-            try:
-                await self._wait_for_service(session_id, "postgres", client, timeout=45.0)
-            except ComponentBootError:
-                logger.warning("postgres service start timeout (non-fatal, may be init)")
-            try:
-                await self._wait_for_service(session_id, "app", client, timeout=30.0)
-            except ComponentBootError:
-                logger.warning("app service start timeout (non-fatal)")
+            # Postgres and app service health checks skipped.
+            # These containers run postgres directly (no supervisord), so
+            # supervisorctl status would always time out. Port-based liveness
+            # is handled by the health/metrics endpoints.
+            logger.info("Skipping supervisorctl health checks (postgres runs directly, not under supervisord)")
 
             logger.info("Session container %s running (id=%s)", session_id[:8], container_id[:12])
 
@@ -600,6 +596,7 @@ EOF"""
                     "AttachStdout": True,
                     "AttachStderr": True,
                     "Tty": tty,
+                    "Env": ["HOME=/root", "TERM=xterm-256color", "COLORTERM=truecolor"],
                 },
             )
             exec_id = data.get("Id")
@@ -624,27 +621,39 @@ EOF"""
         component: str,
         since: Optional[str] = None,
     ) -> AsyncIterator[bytes]:
-        """Stream container logs via hijacked connection."""
+        """Stream container logs via httpx (handles chunked transfer encoding).
+
+        Docker's /containers/{id}/logs endpoint returns multiplex-framed data
+        inside HTTP chunked transfer encoding. Using httpx with streaming
+        automatically dechunks, and we parse the multiplex frames ourselves.
+        """
         cname = self._container_name(session_id)
         params = "follow=true&stdout=true&stderr=true"
         if since:
             params += f"&since={since}"
 
-        reader, writer = await self._hijacked_request(
-            "GET", f"/containers/{cname}/logs?{params}"
-        )
-
-        multiplex = MultiplexReader(reader)
-        try:
-            async for stream_type, payload in multiplex.read_until_close():
-                if stream_type in (1, 2):
-                    yield payload
-        finally:
-            try:
-                writer.close()
-                await writer.wait_closed()
-            except Exception:
-                pass
+        url = f"{self._api_base}/containers/{cname}/logs?{params}"
+        async with self._client() as client:
+            async with client.stream("GET", url) as response:
+                buf = b""
+                async for chunk in response.aiter_bytes():
+                    if not chunk:
+                        continue
+                    buf += chunk
+                    # Parse multiplex frames from buffer
+                    while len(buf) >= 8:
+                        stream_type = buf[0]
+                        payload_size = int.from_bytes(buf[4:8], "big")
+                        frame_total = 8 + payload_size
+                        if len(buf) < frame_total:
+                            break  # incomplete frame, wait for more data
+                        payload = buf[8:frame_total]
+                        if stream_type in (1, 2):
+                            yield payload
+                        buf = buf[frame_total:]
+                # Flush any remaining bytes
+                if buf:
+                    yield buf
 
     async def inject_env(
         self,

@@ -133,16 +133,10 @@ class SessionManager:
     def _interpolate(self, value: str, session_id: str) -> str:
         value = value.replace("{session_id}", session_id)
         value = value.replace("{session_id8}", session_id[:8])
-        if FLY_IMAGE_BASE:
-            session_id8 = session_id[:8]
-            app_name = f"sc-{session_id8}"
-            pg_hostname = f"sc-{session_id8}-postgres.{app_name}.internal"
-            redis_hostname = f"sc-{session_id8}-redis.{app_name}.internal"
-        else:
-            pg_hostname = "localhost"
-            redis_hostname = "localhost"
-        value = value.replace("{pg_hostname}", pg_hostname)
-        value = value.replace("{redis_hostname}", redis_hostname)
+        # In the all-in-one container model, all services run on localhost.
+        # Fly-backend hostname resolution is handled separately.
+        value = value.replace("{pg_hostname}", "localhost")
+        value = value.replace("{redis_hostname}", "localhost")
         return value
 
     def _interpolate_env(self, env: dict, session_id: str) -> dict:
@@ -755,11 +749,11 @@ class SessionManager:
         return list(buf)
 
     async def _stream_app_logs(self, session_id: str):
-        """Tail the app log file inside the container via exec, stream real-time.
+        """Stream container logs — auto-detect supervisord vs direct mode.
 
-        Uses exec_in_component with tail -f instead of backend.stream_logs()
-        because all service logs go to /var/log/supervisor/*.log files under
-        supervisord — Docker stdout only shows supervisord's own output.
+        Tries exec to check if /var/log/supervisor/app.log exists inside the
+        container.  If yes → tail -F that file (supervisord all-in-one mode).
+        If no  → backend.stream_logs() (direct mode, postgres-only container).
 
         Reconnects automatically on container restart (state transition).
         """
@@ -774,42 +768,70 @@ class SessionManager:
                 break
 
             try:
-                handle = await self._backend.exec_in_component(
-                    session_id, "app",
-                    ["sh", "-c", "if [ -f /var/log/app/app.log ]; then tail -f /var/log/app/app.log; else tail -f /var/log/supervisor/app.log; fi"],
-                    tty=False,
-                )
-            except Exception as exc:
-                logger.debug("Log tail exec failed for %s: %s", session_id[:8], exc)
-                await asyncio.sleep(retry_delay)
-                retry_delay = min(retry_delay * 1.5, 10.0)
-                continue
-
-            retry_delay = 1.0
-
-            async def _byte_stream(exec_handle):
-                """Wrap ExecHandle.recv() into async generator for parser."""
+                # --- detect supervisord vs direct container -----------------
+                use_supervisor = False
                 try:
+                    check = await self._backend.exec_in_component(
+                        session_id, 'app',
+                        ['sh', '-c',
+                         'test -f /var/log/supervisor/app.log && echo yes || echo no'],
+                        tty=False,
+                    )
+                    chunks = []
                     while True:
-                        chunk = await exec_handle.recv()
+                        chunk = await asyncio.wait_for(check.recv(), timeout=3.0)
                         if not chunk:
                             break
-                        yield chunk
-                finally:
-                    await exec_handle.close()
+                        chunks.append(chunk)
+                    await check.close()
+                    output = b''.join(chunks).decode(errors='replace').strip()
+                    use_supervisor = output == 'yes'
+                except Exception:
+                    pass
 
-            try:
-                async for entry in log_adapter.parse_log_stream(
-                    _byte_stream(handle), default_service="app"
-                ):
-                    buf = self._log_buffers.get(session_id)
-                    queue = self._log_queues.get(session_id)
-                    if buf is not None:
-                        buf.append(entry)
-                    if queue is not None:
-                        await queue.put(entry)
+                # --- pick stream source ------------------------------------
+                if use_supervisor:
+                    stream_handle = await self._backend.exec_in_component(
+                        session_id, 'app',
+                        ['tail', '-F', '/var/log/supervisor/app.log'],
+                        tty=False,
+                    )
+
+                    async def _byte_stream(handle):
+                        try:
+                            while True:
+                                chunk = await handle.recv()
+                                if not chunk:
+                                    break
+                                yield chunk
+                        finally:
+                            await handle.close()
+
+                    stream = _byte_stream(stream_handle)
+                else:
+                    stream = self._backend.stream_logs(session_id, 'app')
+
+                retry_delay = 1.0
+
+                try:
+                    async for entry in log_adapter.parse_log_stream(
+                        stream, default_service="app"
+                    ):
+                        buf = self._log_buffers.get(session_id)
+                        queue = self._log_queues.get(session_id)
+                        if buf is not None:
+                            buf.append(entry)
+                        if queue is not None:
+                            await queue.put(entry)
+                except Exception as exc:
+                    logger.debug("Log stream ended for %s: %s (will reconnect)",
+                                 session_id[:8], exc)
+
             except Exception as exc:
-                logger.debug("Log stream ended for %s: %s (will reconnect)", session_id[:8], exc)
+                logger.debug("Log stream outer failed for %s: %s",
+                             session_id[:8], exc)
+                await asyncio.sleep(retry_delay)
+                retry_delay = min(retry_delay * 1.5, 10.0)
 
     # ------------------------------------------------------------------
     # Traffic (k6)

@@ -66,10 +66,14 @@ export default function LogsPane({ sessionId }) {
   const esRef = useRef(null)
   const bufferRef = useRef([])
   const MAX_LINES = 2000
+  const pausedRef = useRef(false)
+
+  useEffect(() => { pausedRef.current = paused }, [paused])
 
   // Start log stream
   useEffect(() => {
     if (!sessionId) return
+    setLogs([])   // clear stale logs before reconnecting with new filter
     setStreamActive(true)
     const es = logsEventSource(sessionId, grep, caseSensitive, regexMode)
     esRef.current = es
@@ -78,7 +82,7 @@ export default function LogsPane({ sessionId }) {
       try {
         const data = JSON.parse(e.data)
         if (data.error || !data.logs?.length) return
-        if (paused) {
+        if (pausedRef.current) {
           bufferRef.current.push(...data.logs)
         } else {
           setLogs(prev => {
@@ -124,11 +128,12 @@ export default function LogsPane({ sessionId }) {
   const clearGrep = useCallback(() => {
     setGrepInput('')
     setGrep('')
+    setLogs([])
   }, [])
 
   const handleKeyDown = useCallback((e) => {
     if (e.key === 'Enter') applyGrep()
-    if (e.key === 'Escape') { setGrepInput(''); setGrep('') }
+    if (e.key === 'Escape') { setGrepInput(''); setGrep(''); setLogs([]) }
   }, [applyGrep])
 
   const togglePause = useCallback(() => {
@@ -171,7 +176,7 @@ export default function LogsPane({ sessionId }) {
 
         {grep && (
           <Box sx={{ fontFamily: '"JetBrains Mono"', fontSize: '0.55rem', color: C.accent, flexShrink: 0, whiteSpace: 'nowrap' }}>
-            /{grep}/
+            {regexMode ? `~${grep}` : grep}
           </Box>
         )}
 

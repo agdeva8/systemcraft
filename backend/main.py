@@ -533,7 +533,10 @@ async def heartbeat_ws(websocket: WebSocket, session_id: str):
                 logger.warning("Heartbeat recovery failed for %s: %s", session_id[:8], e)
 
     if not info:
-        await websocket.send_text(json.dumps({"error": "session not found"}))
+        try:
+            await websocket.send_text(json.dumps({"error": "session not found"}))
+        except (WebSocketDisconnect, Exception):
+            return
         await websocket.close(code=4004)
         return
 
@@ -714,7 +717,10 @@ async def terminal_ws(websocket: WebSocket, session_id: str, service: str):
         return
 
     shell_map = {
-        "postgres": ["psql", "-U", "postgres", "-d", "urlshortener", "--single-line"],
+        "postgres": ["sh", "-c",
+            "until pg_isready -U postgres -h 127.0.0.1 -q 2>/dev/null; do sleep 0.5; done; "
+            "psql -U postgres -d urlshortener --single-line "
+            '--variable=PROMPT1="sql> " --variable=PROMPT2="sql> "'],
         "redis": ["redis-cli"],
         "kafka": ["/usr/bin/zsh"],
         "app": ["/usr/bin/zsh"],
@@ -1020,10 +1026,28 @@ async def logs_stream(session_id: str, grep: str = "", caseSensitive: bool = Fal
             yield f"data: {json.dumps({'error': 'session not found'})}\n\n"
             return
 
-        # Drain replay buffer first
+        # Drain replay buffer first (apply grep filter if active)
         recent = session_manager.get_recent_logs(session_id)
         if recent:
-            yield f"data: {json.dumps({'logs': recent})}\n\n"
+            if grep:
+                filtered = []
+                for entry in recent:
+                    text = f"{entry.get('t', '')} {entry.get('level', '')}"
+                    if regexMode:
+                        try:
+                            flags = 0 if caseSensitive else re.IGNORECASE
+                            if re.search(grep, text, flags):
+                                filtered.append(entry)
+                        except re.error:
+                            pass
+                    else:
+                        term = grep if caseSensitive else grep.lower()
+                        haystack = text if caseSensitive else text.lower()
+                        if term in haystack:
+                            filtered.append(entry)
+                recent = filtered
+            if recent:
+                yield f"data: {json.dumps({'logs': recent})}\n\n"
 
         queue = session_manager.get_log_queue(session_id)
         if queue is None:
