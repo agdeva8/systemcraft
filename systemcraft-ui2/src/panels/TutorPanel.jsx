@@ -54,7 +54,12 @@ export default function TutorPanel({ target, advanced, onAdvance, onFinish }) {
 
   // Seed opening question on mount
   useEffect(() => {
-    if (!sessionId) return
+    const fallbackMsg = 'DB shows 94 active connections but CPU is at 31%. What does that combination tell you about where the bottleneck lives?'
+    if (!sessionId) {
+      setMessages([{ who: 'ai', text: fallbackMsg }])
+      setLoading(false)
+      return
+    }
     setLoading(true)
     const ctx = {
       current_state: 'state0_baseline',
@@ -72,7 +77,7 @@ export default function TutorPanel({ target, advanced, onAdvance, onFinish }) {
         ])
       })
       .catch(() => {
-        setMessages([{ who: 'ai', text: 'DB shows 94 active connections but CPU is at 31%. What does that combination usually tell you about where the bottleneck lives?' }])
+        setMessages([{ who: 'ai', text: fallbackMsg }])
       })
       .finally(() => setLoading(false))
   }, [sessionId])

@@ -580,7 +580,7 @@ function buildNodes(traffic, metrics, activeOptional = [], addableComps = [], ru
   const redisExpected = redisExpectedLegacy || redisRunning || redisBooting
 
   const nodes = [
-    { id: 'client', type: 'service', position: { x: 30, y: 80 },
+    { id: 'client', type: 'service', position: { x: 80, y: 60 },
       data: {
         name: 'Client', port: ':443',
         state: rps > 0 ? `${rps} req/s` : `${Math.round(traffic / 100) * 100} req/s`,
@@ -590,16 +590,16 @@ function buildNodes(traffic, metrics, activeOptional = [], addableComps = [], ru
           m.error_rate != null ? (m.error_rate > 0 ? `${m.error_rate}% err` : '0% err') : 'err —',
         ],
       } },
-    { id: 'app', type: 'service', position: { x: 290, y: 80 },
+    { id: 'app', type: 'service', position: { x: 80, y: 230 },
       data: { name: 'FastAPI', port: ':8080', state: appCpu != null ? `${appCpu}% cpu` : '…', status: cpuStatus(appCpu), meta: ['uvicorn', (hasRedisMetrics || redisExpected) ? 'cache-aside' : 'no cache'] } },
-    { id: 'postgres', type: 'service', position: { x: 560, y: 80 },
+    { id: 'postgres', type: 'service', position: { x: 80, y: 400 },
       data: { name: 'Postgres', port: ':5432', state: dbActive != null ? `${dbActive}/${dbMax} conn` : '…', status: dbStatus(dbActive, dbMax), meta: ['primary', '10M rows'] } },
   ]
 
   if (hasRedisMetrics || redisExpected) {
     const isBooting = redisBooting
     const isPending = !redisBooting && redisExpected && !hasRedisMetrics && !redisRunning
-    nodes.push({ id: 'redis', type: 'service', position: { x: 290, y: 240 },
+    nodes.push({ id: 'redis', type: 'service', position: { x: 300, y: 315 },
       data: {
         name: 'Redis', port: ':6379',
         state: isBooting ? 'booting…' : isPending ? 'starting…' : (hitRatio != null ? `${hitRatio}% hit` : 'running'),
@@ -607,7 +607,7 @@ function buildNodes(traffic, metrics, activeOptional = [], addableComps = [], ru
         meta: ['cache', hasRedisMetrics && m.redis_memory_mb != null ? `${m.redis_memory_mb}MB` : '64MB'],
       } })
   } else if (redisAddable) {
-    nodes.push({ id: 'redis', type: 'ghost', position: { x: 290, y: 240 },
+    nodes.push({ id: 'redis', type: 'ghost', position: { x: 300, y: 315 },
       data: {
         name: 'Redis', port: ':6379',
         meta: ['cache', '64MB'],
@@ -886,7 +886,17 @@ export default function DiagramPanel({ traffic = 2340 }) {
       </div>
 
       {/* Flow canvas */}
-      <div className="flex-1 min-h-0">
+      <div className="flex-1 min-h-0" ref={(el) => {
+        if (!el) return
+        // Refit when container resizes (dockview may finish layout after initial render)
+        const ro = new ResizeObserver(() => {
+          if (window.__rfInstance) {
+            window.__rfInstance.fitView({ padding: 0.25, duration: 200 })
+          }
+        })
+        ro.observe(el)
+        return () => ro.disconnect()
+      }}>
         <ReactFlow
           nodes={decoratedNodes}
           edges={decoratedEdges}
@@ -903,10 +913,54 @@ export default function DiagramPanel({ traffic = 2340 }) {
           connectionMode={ConnectionMode.Loose}
           proOptions={{ hideAttribution: true }}
           fitView
+          fitViewOptions={{ padding: 0.25, includeHiddenNodes: false }}
+          minZoom={0.3}
+          maxZoom={2}
+          onInit={(instance) => {
+            window.__rfInstance = instance
+            setTimeout(() => instance.fitView({ padding: 0.25, duration: 200 }), 100)
+            setTimeout(() => instance.fitView({ padding: 0.25, duration: 200 }), 400)
+            setTimeout(() => instance.fitView({ padding: 0.25, duration: 200 }), 900)
+          }}
         >
-          <Background color={C.line1} gap={24} size={1} />
-          <Controls style={{ bottom: 8, right: 8 }} showInteractive={false} />
+          <Background
+            color="#262b3d"
+            gap={20}
+            size={1}
+            variant="dots"
+          />
+          <Controls
+            showInteractive={false}
+            style={{
+              bottom: 8,
+              right: 8,
+              background: '#1c1f2e',
+              border: '1px solid #303650',
+              borderRadius: 6,
+              boxShadow: '0 4px 12px rgba(0,0,0,0.4)',
+              overflow: 'hidden',
+            }}
+          />
         </ReactFlow>
+        <style>{`
+          .react-flow__controls-button {
+            background: #1c1f2e !important;
+            border-bottom: 1px solid #262b3d !important;
+            color: #8088a8 !important;
+            fill: #8088a8 !important;
+          }
+          .react-flow__controls-button:hover {
+            background: #222639 !important;
+            color: #f0f2f8 !important;
+            fill: #f0f2f8 !important;
+          }
+          .react-flow__controls-button svg {
+            fill: #8088a8;
+          }
+          .react-flow__controls-button:hover svg {
+            fill: #f0f2f8;
+          }
+        `}</style>
       </div>
 
       {/* Footer */}

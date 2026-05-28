@@ -247,7 +247,7 @@ function BootChecklist({ bootPhase, sessionLoading, isConnected }) {
 const STEPS = ['Baseline', 'Cache layer', 'Thundering herd', 'Hot key']
 
 /* ── Main Session ────────────────────────────────────────────────── */
-export default function Session({ view, liveSessionId, sessionLoading, sessionError, bootPhase = 'booting', onRetry, onBack, onFinish, userTag }) {
+export default function Session({ view, liveSessionId, sessionLoading, sessionError, bootPhase = 'booting', onRetry, onBack, onNewSession, onFinish, userTag }) {
   const [traffic, setTraffic]         = useState(2340)
   const [trafficRunning, setTrafficRunning] = useState(false)
   const [trafficError, setTrafficError]     = useState(null)
@@ -344,8 +344,12 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
   }, [editingLabel, sessionSavedId, sessionLabel, userTag, sessionId])
 
   const handleNewSession = useCallback(() => {
-    window.location.href = window.location.pathname
-  }, [])
+    if (onNewSession) {
+      onNewSession()
+    } else {
+      window.location.href = window.location.pathname
+    }
+  }, [onNewSession])
 
   // SSE metrics stream
   useEffect(() => {

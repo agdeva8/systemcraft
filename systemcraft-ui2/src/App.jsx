@@ -5,8 +5,10 @@ import Landing from './components/Landing'
 import Session from './components/Session'
 import Scorecard from './components/Scorecard'
 import { getUserTag, getUsername } from './lib/user'
-import { fetchCatalog, createSession, saveSession, listSavedSessions, resumeSession, registerUser } from './lib/api'
+import { fetchCatalog, createSession, destroySession, saveSession, listSavedSessions, resumeSession, registerUser } from './lib/api'
 import { SHELVES, SCENARIOS, TECHNOLOGIES, ALL_CONCEPTS } from './data'
+
+let _isPageRefreshing = false
 
 const STATIC_CATALOG = { shelves: SHELVES, scenarios: SCENARIOS, technologies: TECHNOLOGIES, all_concepts: ALL_CONCEPTS }
 
@@ -110,6 +112,9 @@ function ConceptRoute({ catalog }) {
   const [bootPhase, setBootPhase] = useState('checking')
   const bootingRef = useRef(false)
   const userTag = useRef(getUserTag()).current
+  const liveSessionIdRef = useRef(null)
+  const conceptTitleRef = useRef('')
+  const forceNewRef = useRef(false)
 
   const bootSession = useCallback(() => {
     if (!concept || bootingRef.current) return
@@ -117,6 +122,7 @@ function ConceptRoute({ catalog }) {
     setSessionLoading(true)
     setSessionError(null)
     setLiveSessionId(null)
+    liveSessionIdRef.current = null
     setSessionSavedId(null)
     setBootPhase('checking')
 
@@ -131,26 +137,30 @@ function ConceptRoute({ catalog }) {
 
       setBootPhase('booting')
 
-      for (const saved of savedList) {
-        try {
-          const info = await resumeSession(saved.saved_id)
-          if (info && info.session_id) {
-            setConceptSession(slug, info.session_id)
-            setLiveSessionId(info.session_id)
-            setSessionSavedId(saved.saved_id)
-            setSessionLoading(false)
-            bootingRef.current = false
-            return
-          }
-        } catch {}
-      }
+      if (!forceNewRef.current) {
+        for (const saved of savedList) {
+          try {
+            const info = await resumeSession(saved.saved_id)
+            if (info && info.session_id) {
+              setConceptSession(slug, info.session_id)
+              setLiveSessionId(info.session_id)
+              liveSessionIdRef.current = info.session_id
+              setSessionSavedId(saved.saved_id)
+              setSessionLoading(false)
+              bootingRef.current = false
+              return
+            }
+          } catch {}
+        }
 
-      if (savedList.length >= 5) {
-        setSessionError('5 sessions saved for this concept. Delete one in Sessions to continue.')
-        setSessionLoading(false)
-        bootingRef.current = false
-        return
+        if (savedList.length >= 5) {
+          setSessionError('5 sessions saved for this concept. Delete one in Sessions to continue.')
+          setSessionLoading(false)
+          bootingRef.current = false
+          return
+        }
       }
+      forceNewRef.current = false
 
       try {
         const s = await createSession({
@@ -161,6 +171,7 @@ function ConceptRoute({ catalog }) {
         })
         setConceptSession(slug, s.session_id)
         setLiveSessionId(s.session_id)
+        liveSessionIdRef.current = s.session_id
         setSessionSavedId(s.saved_id || null)
         saveSession(s.session_id, userTag, concept.title || concept.slug).catch(() => {})
         setSessionLoading(false)
@@ -175,6 +186,44 @@ function ConceptRoute({ catalog }) {
     runFallback()
   }, [concept, slug, userTag])
 
+  // auto-save on tab-close/refresh (keepalive — no destroy; containers stay alive)
+  useEffect(() => {
+    const apiBase = import.meta.env.VITE_API_URL || ''
+    const onUnload = () => {
+      _isPageRefreshing = true
+      const sid = liveSessionIdRef.current
+      if (!sid) return
+      fetch(apiBase + '/api/session/' + sid + '/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-User-Tag': userTag },
+        body: JSON.stringify({ label: conceptTitleRef.current }),
+        keepalive: true,
+      }).catch(() => {})
+    }
+    window.addEventListener('beforeunload', onUnload)
+    return () => window.removeEventListener('beforeunload', onUnload)
+  }, [userTag])
+
+  // save + destroy on React Router navigation away (clears concurrent slot)
+  useEffect(() => {
+    return () => {
+      const sid = liveSessionIdRef.current
+      if (!sid) return
+      const apiBase = import.meta.env.VITE_API_URL || ''
+      fetch(apiBase + '/api/session/' + sid + '/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-User-Tag': userTag },
+        body: JSON.stringify({ label: conceptTitleRef.current }),
+        keepalive: true,
+      }).catch(() => {})
+      if (_isPageRefreshing) return
+      fetch(apiBase + '/api/session/' + sid, {
+        method: 'DELETE',
+        keepalive: true,
+      }).catch(() => {})
+    }
+  }, [])
+
   useEffect(() => {
     if (!catalog) return
     const c = catalog.all_concepts?.find(c => c.slug === slug)
@@ -183,6 +232,7 @@ function ConceptRoute({ catalog }) {
       return
     }
     setConcept(c)
+    conceptTitleRef.current = c.title || c.slug
   }, [slug, catalog])
 
   useEffect(() => {
@@ -198,6 +248,21 @@ function ConceptRoute({ catalog }) {
     bootingRef.current = false
     setSessionError(null)
     setSessionLoading(true)
+  }, [])
+
+  const handleNewSession = useCallback(async () => {
+    const sid = liveSessionIdRef.current
+    if (sid) {
+      try { await destroySession(sid) } catch {}
+      liveSessionIdRef.current = null
+    }
+    forceNewRef.current = true
+    bootingRef.current = false
+    setLiveSessionId(null)
+    setSessionSavedId(null)
+    setSessionError(null)
+    setSessionLoading(true)
+    setBootPhase('booting')
   }, [])
 
   if (!catalog || (!concept && !sessionError)) return <LoadingScreen />
@@ -216,6 +281,7 @@ function ConceptRoute({ catalog }) {
       bootPhase={bootPhase}
       onRetry={handleRetry}
       onBack={handleBack}
+      onNewSession={handleNewSession}
       onFinish={() => navigate('/scorecard')}
       userTag={userTag}
     />

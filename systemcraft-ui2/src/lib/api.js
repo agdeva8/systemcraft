@@ -169,11 +169,21 @@ export async function listSavedSessions(userTag) {
   return res.json()
 }
 
-export async function resumeSession(savedId) {
+export async function resumeSession(savedId, userTag = '') {
   const res = await fetch(`${API_BASE}/api/sessions/saved/${savedId}/resume`, {
     method: 'POST',
+    headers: { 'X-User-Tag': userTag },
   })
-  if (!res.ok) throw new Error(`resume failed: ${res.status}`)
+  if (!res.ok) {
+    if (res.status === 409) {
+      const body = await res.json()
+      const err = new Error('concurrent_session')
+      err.status = 409
+      err.existing_session_id = body.existing_session_id
+      throw err
+    }
+    throw new Error(`resume failed: ${res.status}`)
+  }
   return res.json()
 }
 

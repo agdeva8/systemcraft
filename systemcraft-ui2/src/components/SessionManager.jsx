@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { C } from '../theme'
-import { listSavedSessions, resumeSession, deleteSavedSession, renameSavedSession } from '../lib/api'
+import { listSavedSessions, resumeSession, deleteSavedSession, renameSavedSession, destroySession } from '../lib/api'
 
 function timeAgo(unixSec) {
   const diff = Math.floor((Date.now() / 1000) - unixSec)
@@ -15,6 +15,7 @@ export default function SessionManager({ userTag, username, currentSessionId, cu
   const [saved, setSaved] = useState(false)
   const [editingId, setEditingId] = useState(null)
   const [editLabel, setEditLabel] = useState('')
+  const [conflictSession, setConflictSession] = useState(null)
 
   useEffect(() => {
     listSavedSessions(userTag)
@@ -31,7 +32,26 @@ export default function SessionManager({ userTag, username, currentSessionId, cu
 
   const handleResume = useCallback(async (s) => {
     try {
-      const info = await resumeSession(s.saved_id)
+      const info = await resumeSession(s.saved_id, userTag)
+      if (info && info.session_id) {
+        const targetPath = s.concept_slug
+          ? '/concept/' + s.concept_slug
+          : '/scenario/' + s.scenario
+        window.location.href = targetPath
+      }
+    } catch (err) {
+      if (err && err.status === 409) {
+        setConflictSession({ saved: s })
+      }
+    }
+  }, [userTag])
+
+  const handleConflictConfirm = useCallback(async () => {
+    if (!conflictSession) return
+    const s = conflictSession.saved
+    try {
+      await destroySession(currentSessionId)
+      const info = await resumeSession(s.saved_id, userTag)
       if (info && info.session_id) {
         const targetPath = s.concept_slug
           ? '/concept/' + s.concept_slug
@@ -39,7 +59,8 @@ export default function SessionManager({ userTag, username, currentSessionId, cu
         window.location.href = targetPath
       }
     } catch {}
-  }, [])
+    setConflictSession(null)
+  }, [conflictSession, currentSessionId, userTag])
 
   const handleDelete = useCallback(async (e, s) => {
     e.stopPropagation()
@@ -118,6 +139,29 @@ export default function SessionManager({ userTag, username, currentSessionId, cu
       </div>
 
       <div className="flex-1 overflow-y-auto">
+        {conflictSession && (
+          <div className="px-4 py-3" style={{ borderBottom: `1px solid ${C.line1}`, background: C.bg2 }}>
+            <div className="font-mono text-[0.625rem] text-ink1 mb-2">
+              Active session running. End it and resume &ldquo;{conflictSession.saved.label || conflictSession.saved.concept_slug}&rdquo;?
+            </div>
+            <div className="flex gap-2">
+              <button
+                onClick={handleConflictConfirm}
+                className="flex-1 py-1 font-mono text-[0.5625rem] font-bold rounded-lg cursor-pointer"
+                style={{ background: C.crit, color: '#fff', border: 'none' }}
+              >
+                End &amp; Resume
+              </button>
+              <button
+                onClick={() => setConflictSession(null)}
+                className="flex-1 py-1 font-mono text-[0.5625rem] rounded-lg cursor-pointer"
+                style={{ background: 'transparent', color: C.ink3, border: `1px solid ${C.line2}` }}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
         <div
           className="font-mono text-[0.5625rem] font-bold text-ink3 tracking-[0.1em] uppercase px-4 py-2"
           style={{ borderBottom: `1px solid ${C.line1}` }}
