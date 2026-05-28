@@ -133,10 +133,14 @@ class SessionManager:
     def _interpolate(self, value: str, session_id: str) -> str:
         value = value.replace("{session_id}", session_id)
         value = value.replace("{session_id8}", session_id[:8])
-        # In the all-in-one container model, all services run on localhost.
-        # Fly-backend hostname resolution is handled separately.
-        value = value.replace("{pg_hostname}", "localhost")
-        value = value.replace("{redis_hostname}", "localhost")
+        if FLY_IMAGE_BASE:
+            session_id8 = session_id[:8]
+            app_name = f"sc-{session_id8}"
+            value = value.replace("{pg_hostname}", f"sc-{session_id8}-postgres.{app_name}.internal")
+            value = value.replace("{redis_hostname}", f"sc-{session_id8}-redis.{app_name}.internal")
+        else:
+            value = value.replace("{pg_hostname}", "localhost")
+            value = value.replace("{redis_hostname}", "localhost")
         return value
 
     def _interpolate_env(self, env: dict, session_id: str) -> dict:
