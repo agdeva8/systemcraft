@@ -11,7 +11,7 @@ import TerminalPanel from '../panels/TerminalPanel'
 import CodePanel from '../panels/CodePanel'
 import AiPanel from '../panels/AiPanel'
 import FloatingWrapper from './FloatingWrapper'
-import { metricsEventSource, applyState, setTraffic as apiSetTraffic, addComponent as apiAddComponent, saveSession, renameSavedSession } from '../lib/api'
+import { metricsEventSource, applyState, setTraffic as apiSetTraffic, addComponent as apiAddComponent, removeComponent as apiRemoveComponent, saveSession, renameSavedSession } from '../lib/api'
 import { useSessionLifecycle } from '../hooks/useSessionLifecycle'
 import SessionManager from './SessionManager'
 import { getUsername } from '../lib/user'
@@ -275,6 +275,7 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
   const [editingLabel, setEditingLabel] = useState(false)
   const [showSessionMgr, setShowSessionMgr] = useState(false)
   const apiRef = useRef(null)
+  const pendingRemoval = useRef(new Set())
 
   const username = getUsername()
 
@@ -286,12 +287,29 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
 
   const onAddComponent = useCallback(async (component) => {
     if (!sessionId) return
+    // Optimistic: show booting immediately on click
+    setRunningComponents(prev => prev.includes(component) ? prev : [...prev, `${component}:booting`])
     try {
       await apiAddComponent(sessionId, component)
-      // Optimistically mark as booting — SSE component_added will finalize
-      setRunningComponents(prev => prev.includes(component) ? prev : [...prev, `${component}:booting`])
     } catch (e) {
       console.error('addComponent failed:', e)
+      // revert on failure
+      setRunningComponents(prev => prev.filter(c => c !== component && c !== `${component}:booting`))
+    }
+  }, [sessionId])
+
+  const onRemoveComponent = useCallback(async (component) => {
+    if (!sessionId) return
+    pendingRemoval.current.add(component)   // block SSE from re-adding
+    setRunningComponents(prev => prev.filter(c => c !== component && c !== `${component}:booting`))
+    setAddableComponents(prev => prev.includes(component) ? prev : [...prev, component])
+    try {
+      await apiRemoveComponent(sessionId, component)
+    } catch (e) {
+      console.error('removeComponent failed:', e)
+      pendingRemoval.current.delete(component)  // revert block on failure
+      setRunningComponents(prev => prev.includes(component) ? prev : [...prev, component])
+      setAddableComponents(prev => prev.filter(c => c !== component))
     }
   }, [sessionId])
 
@@ -367,13 +385,22 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
         }
         if (data.type === 'component_removed') {
           const { component } = data
+          pendingRemoval.current.delete(component)  // clear pending flag
           setRunningComponents(prev => prev.filter(c => c !== component))
           setAddableComponents(prev => prev.includes(component) ? prev : [...prev, component])
           return
         }
 
         // Regular metrics update
-        if (data.running_components != null) setRunningComponents(data.running_components)
+        if (data.running_components != null) {
+          setRunningComponents(prev => {
+            const booting = prev.filter(c => c.endsWith(':booting'))
+            const next = data.running_components.filter(c => !pendingRemoval.current.has(c))
+            // keep booting entries that aren't already in the server list
+            const extra = booting.filter(b => !next.includes(b.replace(':booting', '')))
+            return [...new Set([...next, ...extra])]
+          })
+        }
         if (data.addable_components != null) setAddableComponents(data.addable_components)
         setMetrics(data)
       } catch {}
@@ -393,6 +420,24 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
       return () => clearTimeout(t)
     }
   }, [metrics])
+
+  // Stop k6 traffic on tab close — keepalive fetch survives window unload
+  useEffect(() => {
+    if (!sessionId) return
+    const stopTraffic = () => {
+      try {
+        const API_BASE = import.meta.env.VITE_API_URL || ''
+        fetch(`${API_BASE}/api/session/${sessionId}/traffic`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ virtual_users: 0 }),
+          keepalive: true,
+        })
+      } catch {}
+    }
+    window.addEventListener('pagehide', stopTraffic)
+    return () => window.removeEventListener('pagehide', stopTraffic)
+  }, [sessionId])
 
   const onPopout = useCallback((panelId) => {
     setFloatingPanels(prev => prev.includes(panelId) ? prev : [...prev, panelId])
@@ -449,6 +494,7 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
     onClearLastComponentAdded: () => setLastComponentAdded(null),
     onTransitionState,
     onAddComponent,
+    onRemoveComponent,
     onAdvance: () => setAdvanced(true),
     onFinish,
     onApply: () => setAdvanced(true),

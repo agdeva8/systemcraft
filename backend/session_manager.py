@@ -37,7 +37,7 @@ import persistence
 logger = logging.getLogger(__name__)
 
 SESSION_TTL = timedelta(minutes=45)
-HEARTBEAT_TIMEOUT = 30
+HEARTBEAT_TIMEOUT = 10
 CLEANUP_INTERVAL = 15
 
 VU_SCALE_FACTOR = 10

@@ -126,34 +126,7 @@ function CustomEdge({ id, source, target, style, selected, data, markerEnd }) {
             </span>
           </div>
         )}
-        {active && (
-          <div
-            style={{
-              position: 'absolute',
-              transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY - 14}px)`,
-              pointerEvents: 'all',
-              zIndex: 1000,
-            }}
-            onMouseEnter={() => setHovered(true)}
-            onMouseLeave={() => setHovered(false)}
-          >
-            <button
-              onClick={(e) => {
-                e.stopPropagation()
-                data?.onDelete?.(id)
-              }}
-              style={{
-                width: 22, height: 22, borderRadius: '50%',
-                border: '2px solid #fff', background: C.crit,
-                color: '#fff', fontSize: 14, fontWeight: 'bold',
-                cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center',
-                padding: 0, lineHeight: 1, boxShadow: '0 2px 8px rgba(0,0,0,0.4)',
-              }}
-            >
-              ×
-            </button>
-          </div>
-        )}
+        {active && null}
       </EdgeLabelRenderer>
     </>
   )
@@ -653,7 +626,7 @@ function footerMessage(metrics) {
 }
 
 export default function DiagramPanel({ traffic = 2340 }) {
-  const { metrics, scenario, currentState, transitioning, onTransitionState, sessionId, addableComponents, runningComponents, onAddComponent } = useContext(SessionCtx)
+  const { metrics, scenario, currentState, transitioning, onTransitionState, sessionId, addableComponents, runningComponents, onAddComponent, onRemoveComponent } = useContext(SessionCtx)
   const [inspectedId, setInspectedId] = useState(null)
   const [addAnchor, setAddAnchor] = useState(null)
 
@@ -698,11 +671,23 @@ export default function DiagramPanel({ traffic = 2340 }) {
 
   const handleNodeDelete = useCallback((id) => {
     if (isCoreSevice(scenario, id)) return
+    // State-transition based removal (e.g. cache layer)
     const svc = removable.find(s => s.id === id)
     if (svc) {
       onTransitionState(svc.removeState)
       return
     }
+    // Dynamically-added component removal (e.g. redis added via addComponent)
+    // runningComponents includes 'redis' and 'redis:booting'
+    const isDynamic = runningComponents.some(c => c === id || c.startsWith(id + ':'))
+    if (isDynamic && onRemoveComponent) {
+      onRemoveComponent(id)
+      // Remove node and its edges from diagram immediately (optimistic)
+      setNodes(curr => curr.filter(n => n.id !== id))
+      setEdges(curr => curr.filter(e => e.source !== id && e.target !== id))
+      return
+    }
+    // Local-only node (no backend state)
     setNodes(curr => {
       const updated = curr.filter(n => n.id !== id)
       setEdges(currE => {
@@ -712,7 +697,7 @@ export default function DiagramPanel({ traffic = 2340 }) {
       })
       return updated
     })
-  }, [setNodes, setEdges, pushHistory, scenario, removable, onTransitionState])
+  }, [setNodes, setEdges, pushHistory, scenario, removable, runningComponents, onTransitionState, onRemoveComponent])
 
   const handleEdgeDelete = useCallback((id) => {
     setEdges(curr => {
@@ -724,22 +709,26 @@ export default function DiagramPanel({ traffic = 2340 }) {
 
   // Memoize decorated arrays — only re-decorate when nodes/edges or callback identity changes
   const removableIds = new Set(removable.map(s => s.id))
+  const fullyRunning = new Set(
+    (runningComponents ?? [])
+      .filter(c => !c.endsWith(':booting'))
+  )
   const decoratedNodes = useMemo(
     () => nodes.map(n => ({
       ...n,
       data: {
         ...n.data,
         onDelete: handleNodeDelete,
-        deletable: removableIds.has(n.id),
+        deletable: removableIds.has(n.id) || (fullyRunning.has(n.id) && !isCoreSevice(scenario, n.id)),
         // Inject fresh onAdd for ghost nodes so they always have the current callback
         ...(n.type === 'ghost' ? { onAdd: onAddComponent ?? n.data.onAdd } : {}),
       },
     })),
-    [nodes, handleNodeDelete, onAddComponent, currentState]
+    [nodes, handleNodeDelete, onAddComponent, currentState, fullyRunning, scenario]
   )
   const decoratedEdges = useMemo(
-    () => edges.map(e => ({ ...e, data: { ...(e.data || {}), onDelete: handleEdgeDelete } })),
-    [edges, handleEdgeDelete]
+    () => edges.map(e => ({ ...e })),  // no onDelete — edge deletion disabled
+    [edges]
   )
 
   const onConnect = useCallback((connection) => {
@@ -872,10 +861,11 @@ export default function DiagramPanel({ traffic = 2340 }) {
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onNodesDelete={onNodesDelete}
-          onEdgesDelete={onEdgesDelete}
-          onConnect={onConnect}
+          onEdgesDelete={() => {}}
+          onConnect={() => {}}
+          nodesConnectable={false}
           onNodeClick={onNodeClick}
-          deleteKeyCode={['Backspace', 'Delete']}
+          deleteKeyCode={null}
           panActivationKeyCode={null}
           connectionMode={ConnectionMode.Loose}
           proOptions={{ hideAttribution: true }}
