@@ -1,6 +1,6 @@
 # TODOs
 
-Concrete next actions, ordered. Each maps to a section of the production plan (`/Users/deva/.claude/plans/check-docs-and-code-wiggly-ocean.md`).
+Concrete next actions, ordered by priority.
 
 ## Backend abstraction (P0 — must land first, in this order)
 
@@ -35,14 +35,13 @@ Concrete next actions, ordered. Each maps to a section of the production plan (`
 17. **Prompt caching on Opus calls** — system prompt + KB context. Single biggest cost lever.
 18. **Llama 3.1 8B intent classifier** — gate Opus calls to diagnosis messages only.
 19. **Operational observability** — Sentry (errors), Axiom or Grafana Cloud (structured JSON logs), OpenTelemetry traces.
-20. **Robust deployment pipeline** — GitHub Actions per the pipeline diagram in the plan (Part 2b). Digest-pinned, staging gate, health-check-before-promotion, auto-rollback.
+20. **Robust deployment pipeline** — GitHub Actions. Digest-pinned, staging gate, health-check-before-promotion, auto-rollback.
 21. **Image registry pre-warming** — push all stock component images (postgres, redis, kafka, cassandra, elasticsearch, prometheus) to `registry.fly.io`, pin by digest.
-22. **Frontend production deploy** — Cloudflare Pages, custom domain, Cloudflare proxy (orange-cloud) in front of Fly backend for free WAF.
+22. **Custom domain + WAF** — custom domain pointing to Vercel frontend; Cloudflare proxy (orange-cloud) in front of Fly backend at `api.systemcraft.io` for free WAF/DDoS.
 
-## Pre-existing UI fixes (still valid)
+## UI remaining (v2 frontend)
 
-- Fix root URL routing: `http://localhost:5173/` should serve the homepage, not `/systemcraft`.
-- Update homepage path to be served at `http://localhost:5173/`.
+- KB sidebar — renders `knowledge-base/md/{kb_file}` markdown in a collapsible panel; auto-opens on `/concept/:slug` entry.
 
 ## Hard rules (enforced in code review)
 

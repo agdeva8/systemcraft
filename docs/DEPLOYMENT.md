@@ -1,6 +1,6 @@
 ## Architecture
 
-Frontend → Vercel (https://systemcraft-ui.vercel.app)
+Frontend → Vercel (https://systemcraft-ui-v2.vercel.app)
 Backend API → Fly.io app: systemcraft-api (https://systemcraft-api.fly.dev)
 Session infra → Fly Machines API: each user session creates a Fly app `sc-<session_id>` with Fly Machines inside
 Scenario images → Fly Container Registry: `registry.fly.io/systemcraft-api:<image-tag>`
@@ -11,8 +11,8 @@ Scenario images → Fly Container Registry: `registry.fly.io/systemcraft-api:<im
 |------|---------|
 | `backend/fly.toml` | Fly config for the API server |
 | `backend/Dockerfile` | Builds the FastAPI backend (must run from project root) |
-| `systemcraftUI/vercel.json` | Vercel build config (rewrites for SPA routing) |
-| `systemcraftUI/.env.production` | VITE_API_URL=https://systemcraft-api.fly.dev |
+| `systemcraftUI-v2/vercel.json` | Vercel build config (rewrites for SPA routing) |
+| `systemcraftUI-v2/.env.production` | VITE_API_URL=https://systemcraft-api.fly.dev |
 | `infra/images/url_shortener/Dockerfile.base` | Monolith scenario image base |
 
 ## Fly secrets required on systemcraft-api
@@ -91,7 +91,7 @@ Vercel auto-deploys on push to `main`. For manual deploy:
 vercel --prod
 ```
 
-Run from `systemcraftUI/`.
+Run from `systemcraftUI-v2/`.
 
 ## Update Fly secrets
 

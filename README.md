@@ -2,7 +2,7 @@
 
 Distributed systems trainer. Real Docker infrastructure starts broken. You diagnose the failure, apply a fix, hit the next one.
 
-**[Live Demo for UI/UX with stubbed data](https://agdeva8.github.io/systemcraft/)** · [GitHub](https://github.com/agdeva8/systemcraft)
+**[Live App](https://systemcraft-ui-v2.vercel.app/concept/cache-aside)** · [GitHub](https://github.com/agdeva8/systemcraft)
 
 ## Demo
 
@@ -19,12 +19,12 @@ Distributed systems trainer. Real Docker infrastructure starts broken. You diagn
 ```bash
 # 1. Backend
 cd backend && pip install -r requirements.txt
-uvicorn main:app --reload
+SESSION_BACKEND=docker uvicorn main:app --reload
 
 # 2. Frontend (new terminal)
-cd systemcraftUI && npm install && npm run dev
+cd systemcraftUI-v2 && npm install && npm run dev
 
-# 3. Open http://localhost:3000
+# 3. Open http://localhost:5173
 ```
 
 ## How it works
@@ -87,11 +87,12 @@ REPEAT  ←  BREAK AGAIN  ←  TERMINAL VERIFY  ←  CODE FIX (Apply)
 ## Project layout
 
 ```
-backend/          FastAPI — session management, metrics stream, terminal proxy
-systemcraftUI/    React frontend — diagram, terminals, code editor, chat
-infra/scenarios/  Docker Compose states per scenario + k6 load scripts
-knowledge-base/   72 concept articles (markdown in md/ subdirectory)
-llm/              Socratic system prompt
+backend/             FastAPI — session management, metrics stream, terminal proxy
+systemcraftUI-v2/    React + Vite frontend — diagram, terminals, code editor, chat
+infra/scenarios/     Docker Compose states per scenario + k6 load scripts
+knowledge-base/      72 concept articles (markdown in md/ subdirectory)
+llm/                 Socratic system prompt
+deprecated-systemcraftUI/  Old React frontend (archived)
 ```
 
 ## Infra commands

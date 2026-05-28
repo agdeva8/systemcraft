@@ -71,13 +71,14 @@ Productionising the **URL shortener** scenario. One scenario at a time. P0 Found
 | `persistence.py` | ✅ Done | Supabase Postgres + JSON file fallback |
 | `tests/test_session_backend_contract.py` | ✅ Done | ~14 contract tests parametrized over backends |
 
-### Frontend (`systemcraftUI/`)
+### Frontend (`systemcraftUI-v2/`)
 
 | Component | Status | Notes |
 |---|---|---|
-| Core panels (Diagram, Code, Terminal, AI) | ✅ Built | Working end-to-end for url_shortener |
+| Core panels (Diagram, Code, Terminal, AI, Logs, Tutor) | ✅ Built | Working end-to-end for url_shortener |
 | Terminal WebSocket | ✅ Done | Uses SessionBackend exec_in_component() |
-| Concept-first route (`/concept/[slug]`) | ❌ Not started | Deferred |
+| Concept-first route (`/concept/:slug`) | ✅ Done | ConceptRoute + ConceptBootPage.jsx wired in App.jsx |
+| Scenario-first route (`/scenario/:id`) | ✅ Done | ScenarioRoute in App.jsx |
 | KB sidebar | ❌ Not started | Deferred |
 
 ---

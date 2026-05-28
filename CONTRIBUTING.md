@@ -17,7 +17,7 @@ Follow the [Quick Start](README.md#quick-start) in the README.
 cd backend && pytest tests/
 
 # Frontend lint/type check
-cd systemcraftUI && npm run lint
+cd systemcraftUI-v2 && npm run lint
 
 # Verify a scenario state boots and fails correctly
 docker compose -p sc-dev \

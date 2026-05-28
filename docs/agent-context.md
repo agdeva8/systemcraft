@@ -19,9 +19,6 @@ Read [vision.md](vision.md) if you need the product context. Read [design-decisi
 ```
 CLAUDE.md                   ← Read this first. Architecture, build order, failure specs.
 contract.json               ← API contract. Locked. Do not change without discussion.
-systemcraft_plan.md         ← Detailed build instructions. Step-by-step.
-systemcraft_complete.md     ← Full product vision (long-form). Read for context only.
-systemcraft_build_plan.md   ← Week-by-week timeline.
 
 backend/
   main.py                   ← FastAPI app entry point. All routes.
@@ -38,14 +35,20 @@ backend/
   internals/                ← Per-datastore parsers (postgres, redis; cassandra/kafka/es missing).
   requirements.txt          ← httpx[http2] + websockets. `docker` SDK removed.
 
-systemcraftUI/
+systemcraftUI-v2/           ← Active frontend (Vite + React). Deployed to Vercel.
   src/
     App.jsx                 ← Route definitions + top-level layout.
     main.jsx                ← React entry point.
+    data.js                 ← Static concept catalog, scenario, shelf data.
+    theme.js                ← Design token constants (C.*).
+    lib/
+      api.js                ← Backend API client (fetch wrappers).
+      user.js               ← User tag + username helpers.
     components/
       Landing.jsx           ← Landing/concept catalog page.
       Session.jsx           ← Main simulator session wrapper.
       Scorecard.jsx         ← Post-tier scorecard.
+      ConceptBootPage.jsx   ← Boot loading screen for concept-first entry.
       FloatingWrapper.jsx   ← Floating panel utility.
     panels/
       DiagramPanel.jsx      ← React Flow architecture diagram.
@@ -53,6 +56,9 @@ systemcraftUI/
       TerminalPanel.jsx     ← xterm.js tabbed terminal (WebSocket to docker exec).
       AiPanel.jsx           ← Socratic chat loop.
       TutorPanel.jsx        ← Hint/tutor panel.
+      LogsPanel.jsx         ← Live log stream panel.
+
+deprecated-systemcraftUI/  ← Archived old frontend. Do not use.
 
 infra/scenarios/
   url_shortener/            ← All 4 Docker Compose states (DONE).
@@ -95,7 +101,7 @@ SESSION_BACKEND=docker uvicorn main:app --reload
 SESSION_BACKEND=docker STRICT_LOCAL=true uvicorn main:app --reload
 
 # 2. Frontend
-cd systemcraftUI && npm install && npm run dev
+cd systemcraftUI-v2 && npm install && npm run dev
 # Opens at http://localhost:5173
 
 # 3. Create a session via the API (session_manager boots containers directly)
@@ -174,13 +180,13 @@ fly deploy --config fly.toml
 4. Compare values to raw: `docker exec sc_{session_id}_postgres psql -U postgres -c "SELECT count(*), state FROM pg_stat_activity GROUP BY state;"` and `docker exec sc_{session_id}_redis redis-cli INFO stats`
 5. Trace discrepancy to `metrics_collector.py` or the Prometheus exporter config — the Prometheus container scrapes component containers by name on the session network
 
-### "I want to build the concept-first route"
+### "I want to add the KB sidebar to the concept-first route"
 
-1. Read `knowledge-base/concept_catalog.json` to understand the data shape
-2. The route is `/concept/[slug]` in the frontend (React Router in `App.jsx`)
-3. It reads the catalog, calls `POST /session/create` with `{scenario, boot_state}` from the catalog entry
-4. Then renders the simulator + a KB sidebar that opens `knowledge-base/md/{kb_file}` as markdown
-5. `boot_state` support already exists in `session_manager.py` — verify it works before building the frontend
+The concept-first route is **already built** (`ConceptRoute` in `App.jsx`, `ConceptBootPage.jsx` for the boot screen). What remains:
+1. The KB sidebar — a panel that opens `knowledge-base/md/{kb_file}` as rendered markdown beside the simulator
+2. It should auto-open on `/concept/:slug` entry; collapsed by default on `/scenario/:id`
+3. Read `knowledge-base/concept_catalog.json` to find the `kb_file` field for the active concept
+4. Use the `concept` object already passed through `ConceptRoute` to know which file to open
 
 ### "I want to add a new scenario"
 

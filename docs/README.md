@@ -21,10 +21,7 @@ SystemCraft teaches distributed systems concepts by putting engineers inside rea
 | Concern | File |
 |---|---|
 | Architecture + build order | `CLAUDE.md` (root) |
-| Detailed build instructions | `systemcraft_plan.md` |
 | API contract (never changes) | `contract.json` |
-| Product vision (long-form) | `systemcraft_complete.md` |
-| Week-by-week timeline | `systemcraft_build_plan.md` |
 | Concept routing table | `knowledge-base/concept_catalog.json` |
 | Socratic prompt | `llm/socratic_system_prompt.txt` |
 | `SessionBackend` Protocol | `backend/session_backend.py` (foundation of the portability story) |
@@ -32,4 +29,4 @@ SystemCraft teaches distributed systems concepts by putting engineers inside rea
 
 ## Production architecture — one-paragraph orientation
 
-Production runs on **Fly Machines** (one Fly app per session, machines per component on a private 6PN network). Local dev runs on **Docker** via the Docker Engine REST API (no Python SDK). Both go through a single Python `Protocol` — `SessionBackend` — implemented by `DockerBackend` and `FlyBackend`. A contract test suite parametrized over backends is the portability guarantee: adding a future `K8sBackend` is "write the class, append `'k8s'` to the fixture, all tests run." The backend is hosted on Fly (co-located with session machines for sub-10ms API latency), the frontend on Cloudflare Pages (free, unlimited bandwidth, free WAF). Auth and user metadata go through Supabase. See [design-decisions.md](design-decisions.md) for the full rationale.
+Production runs on **Fly Machines** (one Fly app per session, machines per component on a private 6PN network). Local dev runs on **Docker** via the Docker Engine REST API (no Python SDK). Both go through a single Python `Protocol` — `SessionBackend` — implemented by `DockerBackend` and `FlyBackend`. A contract test suite parametrized over backends is the portability guarantee: adding a future `K8sBackend` is "write the class, append `'k8s'` to the fixture, all tests run." The backend is hosted on Fly (co-located with session machines for sub-10ms API latency), the frontend on **Vercel** (`systemcraft-ui-v2.vercel.app`). Auth and user metadata go through Supabase. See [design-decisions.md](design-decisions.md) for the full rationale.

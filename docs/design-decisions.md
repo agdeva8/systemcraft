@@ -375,13 +375,15 @@ CPU at 1 shared vCPU is enough to run queries fast — so CPU is never the bottl
 
 ---
 
-### Cloudflare Pages for frontend hosting
+### Vercel for frontend hosting (current)
 
-**Decision:** The Vite/React SPA is served from Cloudflare Pages on a custom domain. Cloudflare's proxy (orange-cloud DNS) is also placed in front of the Fly backend at `api.systemcraft.io` for free WAF/DDoS.
+**Decision:** The Vite/React SPA (`systemcraftUI-v2/`) is deployed on Vercel at `https://systemcraft-ui-v2.vercel.app`. Auto-deploys on push to `main`.
 
-**Why:** Cloudflare Pages is free with unlimited bandwidth. Vercel and Netlify cap free-tier bandwidth at 100 GB/mo. GitHub Pages caps at 1 GB/mo. AWS S3+CloudFront would burn credits for ~$2-5/mo and add setup (bucket policy, distribution, cache invalidation) for $0 actual savings (Cloudflare is free). Cloudflare's edge network is faster in most regions per public benchmarks, and the integrated WAF/DDoS layer would otherwise cost $$$ on AWS.
+**Why:** Vercel was the fastest path to a working public deployment during active development. Zero-config Vite support, instant previews per branch, and the `vercel.json` SPA rewrite rule handles client-side routing.
 
-**Trade-off:** Locks us into Cloudflare's edge runtime if we ever need edge functions. Acceptable — they're optional and we can leave anytime (static SPA is portable).
+**Original intent was Cloudflare Pages** (free unlimited bandwidth, integrated WAF). Revisit when a custom domain is set up — at that point Cloudflare's proxy in front of the Fly backend is still worth doing for free WAF/DDoS regardless of where the frontend is hosted.
+
+**Trade-off:** Vercel free tier caps bandwidth at 100 GB/mo. Acceptable at current scale. Re-evaluate at growth.
 
 ---
 
