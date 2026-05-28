@@ -426,13 +426,19 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
 
   const onReady = useCallback((event) => {
     apiRef.current = event.api
-    event.api.addPanel({ id:'diagram', component:'diagram', tabComponent:'diagram', title:'Architecture' })
-    event.api.addPanel({ id:'code', component:'code', tabComponent:'code', title:'Code Editor',
-      position:{ direction:'right', referencePanel:'diagram' } })
-    event.api.addPanel({ id:'tutor', component:'tutor', tabComponent:'tutor', title:'AI Tutor',
-      position:{ direction:'right', referencePanel:'code' } })
-    event.api.addPanel({ id:'terminal', component:'terminal', tabComponent:'terminal', title:'Live Console',
-      position:{ direction:'below', referencePanel:'code' } })
+    event.api.addPanel({ id: 'tutor', component: 'tutor', tabComponent: 'tutor', title: 'Tutor' })
+    event.api.addPanel({
+      id: 'terminal', component: 'terminal', tabComponent: 'terminal', title: 'Live Console',
+      position: { direction: 'within', referencePanel: 'tutor' },
+    })
+    event.api.addPanel({
+      id: 'code', component: 'code', tabComponent: 'code', title: 'Code Editor',
+      position: { direction: 'within', referencePanel: 'tutor' },
+    })
+    event.api.addPanel({
+      id: 'diagram', component: 'diagram', tabComponent: 'diagram', title: 'Architecture',
+      position: { direction: 'right', referencePanel: 'tutor' },
+    })
   }, [])
 
   const ctxValue = {
