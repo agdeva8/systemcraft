@@ -273,6 +273,8 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
   const [editingLabel, setEditingLabel] = useState(false)
   const [showSessionMgr, setShowSessionMgr] = useState(false)
   const apiRef = useRef(null)
+  const [elapsed, setElapsed] = useState(0)
+  const sessionStartRef = useRef(Date.now())
 
   const username = getUsername()
 
@@ -389,6 +391,13 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
     }
   }, [metrics])
 
+  // ── Elapsed timer ──────────────────────────────────────────────────
+  const formatElapsed = s => { const m=Math.floor(s/60); return String(m).padStart(2,'0')+':'+String(s%60).padStart(2,'0') }
+  useEffect(() => {
+    const interval = setInterval(() => setElapsed(Math.floor((Date.now()-sessionStartRef.current)/1000)), 1000)
+    return () => clearInterval(interval)
+  }, [])
+
   const onPopout = useCallback((panelId) => {
     setFloatingPanels(prev => prev.includes(panelId) ? prev : [...prev, panelId])
   }, [])
@@ -413,20 +422,13 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
 
   const onReady = useCallback((event) => {
     apiRef.current = event.api
-
-    event.api.addPanel({ id: 'tutor', component: 'tutor', tabComponent: 'tutor', title: 'Tutor' })
-    event.api.addPanel({
-      id: 'terminal', component: 'terminal', tabComponent: 'terminal', title: 'Live Console',
-      position: { direction: 'within', referencePanel: 'tutor' },
-    })
-    event.api.addPanel({
-      id: 'code', component: 'code', tabComponent: 'code', title: 'Code Editor',
-      position: { direction: 'within', referencePanel: 'tutor' },
-    })
-    event.api.addPanel({
-      id: 'diagram', component: 'diagram', tabComponent: 'diagram', title: 'Architecture',
-      position: { direction: 'right', referencePanel: 'tutor' },
-    })
+    event.api.addPanel({ id:'diagram', component:'diagram', tabComponent:'diagram', title:'Architecture' })
+    event.api.addPanel({ id:'code', component:'code', tabComponent:'code', title:'Code Editor',
+      position:{ direction:'right', referencePanel:'diagram' } })
+    event.api.addPanel({ id:'tutor', component:'tutor', tabComponent:'tutor', title:'AI Tutor',
+      position:{ direction:'right', referencePanel:'code' } })
+    event.api.addPanel({ id:'terminal', component:'terminal', tabComponent:'terminal', title:'Live Console',
+      position:{ direction:'below', referencePanel:'code' } })
   }, [])
 
   const ctxValue = {
@@ -462,7 +464,7 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
         </div>
 
         {/* ── Step tracker ──────────────────────────────────────── */}
-        <div className="h-[30px] shrink-0 flex items-center px-4 bg-bg1 border-b border-line1 overflow-x-auto">
+        <div className="h-[44px] shrink-0 flex items-center px-4 bg-bg1 border-b border-line1 overflow-x-auto">
           <button
             onClick={onBack}
             className="font-mono text-[0.625rem] font-bold text-ink3 bg-transparent border-none cursor-pointer px-2 py-1 mr-3 rounded-lg whitespace-nowrap hover:text-ink1 hover:bg-bg2"
@@ -510,7 +512,72 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
               </div>
             )
           })}
+
+          {/* ── Compact traffic controls ────────────────────────── */}
+          <div style={{width:1,height:24,background:'rgba(255,255,255,0.08)',flexShrink:0}} />
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="font-mono text-[0.5rem] text-ink3 uppercase tracking-widest">Load</span>
+            <input
+              type="range" min={100} max={10000} value={traffic}
+              onChange={async e => {
+                const v = +e.target.value; setTraffic(v)
+                if (!trafficRunning || !sessionId) return
+                clearTimeout(trafficDebounce.current)
+                trafficDebounce.current = setTimeout(async () => {
+                  const res = await apiSetTraffic(sessionId, v)
+                  if (!res.ok) setTrafficError(res.error || 'failed')
+                  else setTrafficError(null)
+                }, 300)
+              }}
+              className="w-[100px] h-1 cursor-pointer"
+              style={{ accentColor: trafficRunning ? (traffic > 7000 ? C.crit : traffic > 4000 ? C.warn : C.accent) : C.ink3 }}
+            />
+            <span className="font-mono text-[0.625rem] font-bold" style={{ color: trafficRunning ? (traffic > 7000 ? C.crit : traffic > 4000 ? C.warn : C.ink1) : C.ink3 }}>
+              {Math.round(traffic * 1.5).toLocaleString()} <span style={{color:C.ink4,fontWeight:400}}>req/s</span>
+            </span>
+            <button
+              onClick={async () => {
+                if (!sessionId) return
+                const next = !trafficRunning
+                setTrafficError(null); setTrafficRunning(next)
+                try {
+                  const res = await apiSetTraffic(sessionId, next ? traffic : 0)
+                  if (!res.ok) { setTrafficError(res.error || 'failed'); setTrafficRunning(false) }
+                } catch(e) { setTrafficError(e.message); setTrafficRunning(false) }
+              }}
+              className="font-mono text-[0.5rem] font-bold px-1.5 py-0.5 border rounded-sm tracking-[0.08em] uppercase"
+              style={{
+                borderColor: trafficRunning ? C.crit : C.accentLine,
+                background: trafficRunning ? 'rgba(255,80,80,0.1)' : C.accentSoft,
+                color: trafficRunning ? C.crit : C.accent,
+                cursor: sessionLoading ? 'not-allowed' : 'pointer',
+                opacity: sessionLoading ? 0.35 : 1,
+              }}
+              disabled={sessionLoading}
+            >{trafficRunning ? '■' : '▶'}</button>
+          </div>
+
+          {/* ── Metric pills ────────────────────────────────────── */}
+          <div style={{width:1,height:24,background:'rgba(255,255,255,0.08)',flexShrink:0}} />
+          {[
+            { label:'p99', value: metrics ? `${metrics.latency_p99??0}ms` : '…', raw: metrics?.latency_p99??0, key:'p99' },
+            { label:'err', value: metrics ? `${metrics.error_rate??0}%` : '…', raw: metrics?.error_rate??0, key:'errorRate' },
+            { label:'conn', value: metrics ? `${metrics.db_pool_used??metrics.db_connections_active??0}/${metrics.db_pool_size??100}` : '…', raw: metrics?.db_pool_used??metrics?.db_connections_active??0, key:'dbConn' },
+            { label:'cache', value: metrics?.redis_hit_ratio!=null ? `${metrics.redis_hit_ratio}%` : '—', raw:0, key:'' },
+          ].map(m => {
+            const t = tone(m.raw, m.key)
+            const color = t==='bad' ? C.crit : t==='warn' ? C.warn : t==='ok' ? C.ok : C.ink2
+            return (
+              <div key={m.label} className="flex items-center gap-1 px-2 py-0.5 rounded-md border font-mono"
+                style={{ background: color+'11', borderColor: color+'33' }}>
+                <span className="text-[0.5rem] uppercase tracking-widest" style={{color:C.ink4}}>{m.label}</span>
+                <span className="text-[0.625rem] font-bold" style={{color}}>{m.value}</span>
+              </div>
+            )
+          })}
+
           <div className="ml-auto flex items-center gap-2 pl-4">
+            <span className="font-mono text-[0.5625rem] text-ink3 shrink-0">{formatElapsed(elapsed)}</span>
             {sessionError ? (
               <button
                 onClick={onRetry}
@@ -590,98 +657,6 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
           >
             fix: {target.replace(/-/g, ' ')}
           </span>
-        </div>
-
-        {/* ── Metrics bar ───────────────────────────────────────── */}
-        <div className="shrink-0 flex items-stretch border-b border-line1 bg-bg1 overflow-x-auto">
-          <div className="px-4 py-1.5 border-r border-line1 flex flex-col gap-1 min-w-[240px]">
-            <div className="flex items-center justify-between">
-              <div className="font-mono text-[0.5625rem] font-bold text-ink3 tracking-[0.08em] uppercase">↑ Load — drag to stress test</div>
-              <div className="flex items-center gap-2">
-                <div className="font-mono text-sm font-bold" style={{ color: trafficRunning ? (traffic > 7000 ? C.crit : traffic > 4000 ? C.warn : C.ink1) : C.ink3 }}>
-                  {Math.round(traffic * 1.5).toLocaleString()} <span className="text-[0.5rem] text-ink3">req/s</span>
-                </div>
-                <button
-                  onClick={async () => {
-                    if (!sessionId) return
-                    const next = !trafficRunning
-                    setTrafficError(null)
-                    setTrafficRunning(next)
-                    try {
-                      const res = await apiSetTraffic(sessionId, next ? traffic : 0)
-                      if (!res.ok) {
-                        setTrafficError(res.error || 'traffic start failed')
-                        setTrafficRunning(false)
-                      }
-                    } catch (e) {
-                      setTrafficError(e.message)
-                      setTrafficRunning(false)
-                    }
-                  }}
-                  className="font-mono text-[0.5625rem] font-bold px-1.5 py-0.5 border rounded-sm tracking-[0.08em] uppercase leading-[1.4] transition-opacity hover:opacity-80"
-                  style={{
-                    borderColor: trafficRunning ? C.crit : C.accentLine,
-                    background: trafficRunning ? 'rgba(255,80,80,0.1)' : C.accentSoft,
-                    color: trafficRunning ? C.crit : C.accent,
-                    cursor: sessionLoading ? 'not-allowed' : 'pointer',
-                    opacity: sessionLoading ? 0.35 : 1,
-                    pointerEvents: sessionLoading ? 'none' : 'auto',
-                  }}
-                >
-                  {trafficRunning ? '■ stop' : '▶ start'}
-                </button>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <div className="font-mono text-[0.5rem] font-bold text-ink3 shrink-0">100</div>
-              <input
-                type="range"
-                min={100}
-                max={10000}
-                value={traffic}
-                onChange={async e => {
-                  const v = +e.target.value
-                  setTraffic(v)
-                  if (!trafficRunning || !sessionId) return
-                  clearTimeout(trafficDebounce.current)
-                  trafficDebounce.current = setTimeout(async () => {
-                    const res = await apiSetTraffic(sessionId, v)
-                    if (!res.ok) setTrafficError(res.error || 'traffic update failed')
-                    else setTrafficError(null)
-                  }, 300)
-                }}
-                className="flex-1 h-1 cursor-pointer"
-                style={{
-                  accentColor: trafficRunning ? (traffic > 7000 ? C.crit : traffic > 4000 ? C.warn : C.accent) : C.ink3,
-                  opacity: trafficRunning ? 1 : 0.5,
-                }}
-              />
-              <div className="font-mono text-[0.5rem] font-bold text-ink3 shrink-0">10k</div>
-            </div>
-          </div>
-          <MetricCell label="P99 latency"
-            value={metrics ? `${metrics.latency_p99 ?? 0}ms` : '…'}
-            raw={metrics?.latency_p99 ?? 0} metricKey="p99" flashing={flashing.p99} />
-          <MetricCell label="Error rate"
-            value={metrics ? `${metrics.error_rate ?? 0}%` : '…'}
-            raw={metrics?.error_rate ?? 0} metricKey="errorRate" />
-          <MetricCell label="DB conn"
-            value={metrics ? `${metrics.db_pool_used ?? metrics.db_connections_active ?? 0}/${metrics.db_pool_size ?? 100}` : '…'}
-            raw={metrics?.db_pool_used ?? metrics?.db_connections_active ?? 0} metricKey="dbConn"
-            unit={metrics ? `${Math.round((metrics.db_pool_used ?? metrics.db_connections_active ?? 0) / (metrics.db_pool_size ?? 100) * 100)}% pool used` : ''}
-            flashing={flashing.dbConn} />
-          <MetricCell label="Cache hit"
-            value={metrics?.redis_hit_ratio != null ? `${metrics.redis_hit_ratio}%` : '—'}
-            unit={metrics?.redis_hit_ratio == null ? 'no cache yet' : ''} />
-          <MetricCell label="DB cpu"
-            value={metrics ? `${metrics.db_cpu ?? 0}%` : '…'} />
-          {/* ── traffic error ─────────────────────────────────── */}
-          {trafficError && (
-            <div className="px-3 py-1.5 min-w-[160px] border-r border-line1 flex items-center gap-1 font-mono text-[0.5625rem] text-crit">
-              <span className="font-bold">⚠</span>
-              {trafficError}
-            </div>
-          )}
         </div>
 
         {/* ── Dockview workspace + docked AI sidebar ──────────── */}
