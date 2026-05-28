@@ -51,7 +51,7 @@ function Header() {
   const isScorecard = location.pathname === '/scorecard'
 
   return (
-    <div className="h-12 shrink-0 flex items-center gap-4 px-5 border-b border-line1 bg-bg1 z-10">
+    <div className="h-12 shrink-0 flex items-center gap-4 px-6 border-b border-line1 bg-bg1 z-10">
       <button
         onClick={() => navigate('/')}
         className="flex items-center gap-3 bg-transparent border-none cursor-pointer p-0"

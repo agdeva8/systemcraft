@@ -68,12 +68,15 @@ function ConceptCard({ c, onLaunch }) {
       disabled={disabled}
       className={`text-left rounded-2xl p-4 flex flex-col gap-1.5 h-full transition-all duration-200 ${
         disabled
-          ? 'opacity-45 cursor-not-allowed'
+          ? 'cursor-not-allowed'
           : 'cursor-pointer hover:bg-bg2 hover:border-accent/30 hover:shadow-[0_0_16px_rgba(96,165,250,0.08)] hover:-translate-y-px'
       }`}
       style={{
         background: C.bg1,
         border: `1px solid ${C.line1}`,
+        opacity: disabled ? 0.4 : 1,
+        filter: disabled ? 'grayscale(0.3)' : 'none',
+        pointerEvents: disabled ? 'none' : 'auto',
       }}
       onMouseEnter={disabled ? undefined : (e) => {
         e.currentTarget.style.borderColor = C.accentLine
@@ -139,8 +142,8 @@ function TechCard({ tech, onLaunch }) {
           {tech.emoji}
         </div>
         <div>
-          <div className="text-base font-medium text-ink1">{tech.name}</div>
-          <div className="text-[0.8125rem] text-ink3 leading-[1.4] mt-0.5">{tech.tagline}</div>
+          <div className="text-[1.0625rem] font-medium text-ink1">{tech.name}</div>
+          <div className="text-[0.875rem] text-ink3 leading-[1.4] mt-0.5">{tech.tagline}</div>
         </div>
       </div>
 
@@ -148,10 +151,10 @@ function TechCard({ tech, onLaunch }) {
         {tech.facts.map((f, i) => (
           <div key={i} className="flex gap-2 items-start">
             <div
-              className="w-1 h-1 rounded-full shrink-0 mt-[0.6rem]"
+              className="w-[5px] h-[5px] rounded-full shrink-0 mt-[0.5rem]"
               style={{ background: tech.color }}
             />
-            <div className="text-[0.8125rem] text-ink2 leading-[1.5]">{f}</div>
+            <div className="text-[0.8125rem] text-ink2" style={{ lineHeight: 1.6 }}>{f}</div>
           </div>
         ))}
       </div>
@@ -174,7 +177,7 @@ function TechCard({ tech, onLaunch }) {
       <button
         onClick={disabled ? undefined : () => concept && onLaunch(concept)}
         disabled={disabled}
-        className={`mt-auto font-mono text-[0.6875rem] rounded-lg px-4 py-2 text-center transition-colors duration-150 ${
+        className={`mt-auto font-mono text-[0.75rem] rounded-lg px-4 py-2 text-center transition-colors duration-150 ${
           disabled ? 'cursor-not-allowed text-ink4' : 'cursor-pointer'
         }`}
         style={{
@@ -213,7 +216,7 @@ export default function Landing({ onLaunch, catalog }) {
   return (
     <div className="flex-1 overflow-y-auto flex flex-col">
       {/* Hero */}
-      <div className="grid grid-cols-1 lg:grid-cols-[1.4fr_1fr] gap-8 lg:gap-16 px-6 sm:px-10 lg:px-16 py-8 lg:py-12 border-b border-line1 items-center">
+      <div className="grid grid-cols-1 lg:grid-cols-[1.4fr_1fr] gap-8 lg:gap-16 px-6 sm:px-10 lg:px-16 pt-6 pb-10 lg:pt-8 lg:pb-12 border-b border-line1 items-center" style={{ background: 'radial-gradient(ellipse 55% 60% at 15% 50%, rgba(96,165,250,0.08) 0%, transparent 65%)' }}>
         <div className="flex flex-col gap-6">
           <div className="flex items-center gap-3">
             <div className="w-1.5 h-1.5 rounded-full" style={{ background: C.ok, boxShadow: `0 0 8px ${C.ok}` }} />
@@ -222,7 +225,7 @@ export default function Landing({ onLaunch, catalog }) {
             </div>
           </div>
 
-          <h1 className="text-ink1 leading-[1.04] text-[2rem] sm:text-[2.5rem] lg:text-[3.25rem] font-medium tracking-tight">
+          <h1 className="text-ink1 leading-[1.04] text-[2rem] sm:text-[2.5rem] lg:text-[3.25rem] font-extrabold tracking-tight">
             Real Docker infrastructure.<br />
             <span style={{
               background: 'linear-gradient(135deg, #aab4d0, #8088a8)',
@@ -239,7 +242,7 @@ export default function Landing({ onLaunch, catalog }) {
               'Edit real code in the editor. Verify the fix holds.',
             ].map(line => (
               <div key={line} className="flex items-start gap-3">
-                <div className="w-1 h-1 rounded-full bg-accent shrink-0 mt-[0.6rem]" />
+                <div className="w-[5px] h-[5px] rounded-full shrink-0 mt-[0.55rem]" style={{ background: C.accent, boxShadow: '0 0 6px rgba(96,165,250,0.5)' }} />
                 <div className="text-[0.9375rem] text-ink2 leading-[1.55]">{line}</div>
               </div>
             ))}
@@ -249,8 +252,8 @@ export default function Landing({ onLaunch, catalog }) {
           <div className="flex items-center gap-4 flex-wrap">
             <button
               onClick={() => firstConcept && onLaunch(firstConcept)}
-              className="inline-flex items-center gap-3 font-mono text-[0.875rem] font-medium text-bg0 rounded-xl px-6 py-3 cursor-pointer border-none transition-all duration-150 hover:opacity-90 hover:-translate-y-px"
-              style={{ background: C.accent, boxShadow: '0 4px 20px rgba(96,165,250,0.35)', transition: 'box-shadow 0.2s ease' }}
+              className="inline-flex items-center gap-3 font-mono font-semibold text-bg0 rounded-xl cursor-pointer border-none transition-all duration-150 hover:opacity-90 hover:-translate-y-px"
+              style={{ background: C.accent, boxShadow: '0 4px 20px rgba(96,165,250,0.35)', transition: 'box-shadow 0.2s, transform 0.15s', fontSize: '0.9375rem', paddingLeft: 28, paddingRight: 28, paddingTop: 12, paddingBottom: 12, letterSpacing: '0.01em' }}
               onMouseEnter={(e) => { e.currentTarget.style.boxShadow = '0 6px 28px rgba(96,165,250,0.5)' }}
               onMouseLeave={(e) => { e.currentTarget.style.boxShadow = '0 4px 20px rgba(96,165,250,0.35)' }}
             >
@@ -264,65 +267,105 @@ export default function Landing({ onLaunch, catalog }) {
 
         {/* Mini arch preview */}
         <div
-          className="hidden lg:flex flex-col items-center justify-center rounded-2xl aspect-[4/3] overflow-hidden relative"
+          className="hidden lg:flex flex-col rounded-2xl overflow-hidden relative"
           style={{
-            border: `1px solid ${C.line2}`,
+            border: `1px solid rgba(96,165,250,0.2)`,
             background: C.bg1,
-            backgroundImage: 'radial-gradient(circle, rgba(255,255,255,0.06) 1px, transparent 1px)',
-            backgroundSize: '20px 20px',
+            minHeight: 0,
           }}
         >
-          <div className="flex items-center gap-0 p-6">
-            {['client', 'app', 'postgres'].map((n, i) => (
-              <div key={n} className="flex items-center">
-                <div
-                  className="px-4 py-2.5 rounded-lg text-center"
-                  style={{
-                    background: C.bg1,
-                    border: `1px solid ${i === 2 ? C.crit + '66' : C.ok + '44'}`,
-                    boxShadow: i === 2 ? '0 0 12px rgba(248,113,113,0.2)' : 'none',
-                  }}
-                >
-                  <div className="font-mono text-[0.5625rem] text-ink3">{n}</div>
-                </div>
-                {i < 2 && (
-                  <div className="w-7 h-px mx-1 relative" style={{ background: i === 1 ? C.crit + '66' : C.line2 }}>
-                    <div
-                      className="absolute -right-px -top-[3px] w-0 h-0"
-                      style={{
-                        borderTop: '3px solid transparent',
-                        borderBottom: '3px solid transparent',
-                        borderLeft: `5px solid ${i === 1 ? C.crit : C.line2}`,
-                      }}
-                    />
-                  </div>
-                )}
-              </div>
-            ))}
+          {/* Radial glow overlay */}
+          <div
+            className="absolute inset-0 pointer-events-none"
+            style={{ background: 'radial-gradient(ellipse at 50% 0%, rgba(96,165,250,0.06) 0%, transparent 70%)' }}
+          />
+
+          {/* Header row */}
+          <div className="flex items-center gap-2 px-4 pt-3 pb-0 relative z-10" style={{ flexShrink: 0 }}>
+            <div className="font-mono text-[0.625rem] text-ink4 tracking-[0.02em]">url_shortener · state0_baseline</div>
+            <div className="ml-auto flex items-center gap-1.5">
+              <div className="w-1.5 h-1.5 rounded-full animate-[pulse-dot_1.5s_ease-in-out_infinite]" style={{ background: C.crit }} />
+              <div className="font-mono text-[0.5625rem] text-crit uppercase">degraded</div>
+            </div>
           </div>
-          <div className="font-mono text-[0.5625rem] text-crit flex items-center gap-1.5">
-            <div className="w-1 h-1 rounded-full animate-[pulse-dot_1.5s_ease-in-out_infinite]" style={{ background: C.crit }} />
-            94/100 connections saturated
+
+          {/* Diagram nodes */}
+          <div style={{display:'flex', alignItems:'center', justifyContent:'center', flex:1, padding:'8px 0'}} className="relative z-10">
+            {['client', 'app', 'postgres'].map((n, i) => {
+              const statusLabels = [
+                { text: 'healthy', color: C.ok },
+                { text: 'nominal', color: C.ink4 },
+                { text: 'CRITICAL', color: C.crit },
+              ]
+              return (
+                <div key={n} className="flex items-center">
+                  <div style={{display:'flex', flexDirection:'column', alignItems:'center'}}>
+                    <div
+                      className="px-5 py-2.5 rounded-lg text-center"
+                      style={{
+                        background: C.bg1,
+                        border: `1px solid ${i === 2 ? C.crit + '66' : C.ok + '44'}`,
+                        boxShadow: i === 2 ? '0 0 12px rgba(248,113,113,0.2)' : 'none',
+                      }}
+                    >
+                      <div className="font-mono text-[0.5625rem] text-ink3">{n}</div>
+                    </div>
+                    <div style={{fontSize:'9px', color: statusLabels[i].color, textAlign:'center', marginTop:4}}>{statusLabels[i].text}</div>
+                  </div>
+                  {i < 2 && (
+                    <div className="w-7 h-px mx-1 relative" style={{ background: i === 1 ? C.crit + '66' : C.line2, alignSelf:'flex-start', marginTop:10 }}>
+                      <div
+                        className="absolute -right-px -top-[3px] w-0 h-0"
+                        style={{
+                          borderTop: '3px solid transparent',
+                          borderBottom: '3px solid transparent',
+                          borderLeft: `5px solid ${i === 1 ? C.crit : C.line2}`,
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+
+          {/* 3-metric grid */}
+          <div className="grid grid-cols-3 gap-2 px-4 pb-3 relative z-10" style={{ flexShrink: 0 }}>
+            <div className="rounded-md p-2 flex flex-col items-center" style={{ background: C.bg2, border: `1px solid ${C.line2}` }}>
+              <div className="font-mono text-[0.5625rem] text-ink4 uppercase tracking-[0.04em] mb-0.5">p99 latency</div>
+              <div className="font-mono text-[1rem] font-bold" style={{ color: C.crit }}>847ms</div>
+            </div>
+            <div className="rounded-md p-2 flex flex-col items-center" style={{ background: C.bg2, border: `1px solid ${C.line2}` }}>
+              <div className="font-mono text-[0.5625rem] text-ink4 uppercase tracking-[0.04em] mb-0.5">connections</div>
+              <div className="font-mono text-[1rem] font-bold" style={{ color: C.crit }}>94/100</div>
+            </div>
+            <div className="rounded-md p-2 flex flex-col items-center" style={{ background: C.bg2, border: `1px solid ${C.line2}` }}>
+              <div className="font-mono text-[0.5625rem] text-ink4 uppercase tracking-[0.04em] mb-0.5">error rate</div>
+              <div className="font-mono text-[1rem] font-bold" style={{ color: C.warn }}>3.2%</div>
+            </div>
           </div>
         </div>
       </div>
 
       {/* Loop steps */}
       <div className="px-6 sm:px-10 lg:px-16 py-3.5 border-b border-line1 bg-bg1">
-        <div className="flex items-center flex-wrap gap-0">
+        <div className="flex items-center flex-nowrap gap-0 overflow-hidden">
           {['Boot broken infra', 'Watch metrics turn red', 'Form hypothesis', 'Socratic question back', 'Apply fix in editor', 'Verify → advance'].map((step, i, arr) => (
             <div key={step} className="flex items-center">
-              <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg transition-colors duration-150" style={{ cursor: 'default' }}
+              <div className="flex items-center gap-2 px-2 py-3 rounded-lg transition-colors duration-150" style={{ cursor: 'default' }}
                 onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(255,255,255,0.02)' }}
                 onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
               >
                 <div
                   className="w-5 h-5 rounded-full flex items-center justify-center font-mono text-[0.5rem] shrink-0"
-                  style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.12)', color: C.ink3 }}
+                  style={i === 0
+                    ? { color: C.accent, border: '1px solid rgba(96,165,250,0.4)', background: 'rgba(96,165,250,0.08)' }
+                    : { background: 'rgba(255,255,255,0.07)', border: '1px solid rgba(255,255,255,0.18)', color: C.ink3 }
+                  }
                 >
                   {i + 1}
                 </div>
-                <div className="text-[0.8125rem] text-ink2">{step}</div>
+                <div className="text-[0.6875rem] text-ink2" style={{ fontWeight: 500 }}>{step}</div>
               </div>
               {i < arr.length - 1 && <div className="text-ink4 text-xs">→</div>}
             </div>
@@ -374,7 +417,16 @@ export default function Landing({ onLaunch, catalog }) {
         {/* By Concept */}
         {tab === 0 && (
           <div className="flex flex-col gap-12">
-            {SHELVES.map(shelf => (
+            {SHELVES.map(shelf => {
+              const filteredConcepts = search
+                ? shelf.concepts.filter(c =>
+                    c.title?.toLowerCase().includes(search.toLowerCase()) ||
+                    c.desc?.toLowerCase().includes(search.toLowerCase()) ||
+                    c.slug?.toLowerCase().includes(search.toLowerCase())
+                  )
+                : shelf.concepts
+              if (search && filteredConcepts.length === 0) return null
+              return (
               <div key={shelf.id}>
                 <div className="flex items-baseline justify-between gap-4 mb-5 pb-3" style={{ borderBottom: `1px solid ${C.line1}` }}>
                   <div>
@@ -390,10 +442,11 @@ export default function Landing({ onLaunch, catalog }) {
                 </div>
                 {/* 3-column grid at wide viewports, uniform card height */}
                 <div className="grid gap-3 items-stretch" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))' }}>
-                  {shelf.concepts.filter(c => !search || c.title.toLowerCase().includes(search.toLowerCase()) || c.desc?.toLowerCase().includes(search.toLowerCase())).map(c => <ConceptCard key={c.slug} c={c} onLaunch={onLaunch} />)}
+                  {filteredConcepts.map(c => <ConceptCard key={c.slug} c={c} onLaunch={onLaunch} />)}
                 </div>
               </div>
-            ))}
+              )
+            })}
           </div>
         )}
 
@@ -414,9 +467,9 @@ export default function Landing({ onLaunch, catalog }) {
                   onClick={disabled ? undefined : () => onLaunch({ scenario: sc.id, slug: sc.target, title: sc.name, vehicle: sc.vehicle, state: 'state0_baseline', tier: 'T1', stack: sc.stack })}
                   disabled={disabled}
                   className={`w-full text-left grid grid-cols-1 md:grid-cols-[56px_1.4fr_1.8fr_1fr_80px] gap-2 px-5 py-4 items-center border-b border-line1 last:border-b-0 transition-colors duration-150 ${
-                    disabled ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer hover:bg-bg2'
+                    disabled ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-bg2'
                   }`}
-                  style={{ background: 'transparent' }}
+                  style={{ background: 'transparent', opacity: disabled ? 0.4 : 1, filter: disabled ? 'grayscale(0.3)' : 'none', pointerEvents: disabled ? 'none' : 'auto' }}
                 >
                   <div className="font-mono text-[0.75rem] text-ink4">{sc.num}</div>
                   <div className="text-[0.9375rem] font-medium text-ink1">{sc.name}</div>
@@ -427,8 +480,8 @@ export default function Landing({ onLaunch, catalog }) {
                   <div className="flex items-center gap-2 md:justify-end">
                     <div className="font-mono text-[0.75rem] text-ink3">{sc.states} states</div>
                     {disabled && (
-                      <span className="font-mono text-[0.5625rem] h-5 rounded px-1.5 py-0.5" style={{ color: C.ink4, background: C.bg2, border: `1px solid ${C.line1}` }}>
-                        Coming soon
+                      <span className="font-mono text-[0.5625rem] h-5 rounded px-1.5 py-0.5" style={{ color: '#f87171', background: 'rgba(248,113,113,0.08)', border: '1px solid rgba(248,113,113,0.25)' }}>
+                        Coming Soon
                       </span>
                     )}
                   </div>
