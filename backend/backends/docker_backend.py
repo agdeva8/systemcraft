@@ -301,7 +301,7 @@ class DockerBackend:
     async def _wait_for_postgres(
         self,
         session_id: str,
-        timeout: float = 45.0,
+        timeout: float = 90.0,
         on_progress: Optional[Callable[[str, str], None]] = None,
     ) -> None:
         """Wait until postgres accepts connections."""
@@ -310,7 +310,7 @@ class DockerBackend:
             try:
                 check = await self._exec_cmd(
                     session_id,
-                    ["su", "-", "postgres", "-c", "psql -d urlshortener -c 'SELECT 1' -t"],
+                    ["su", "-", "postgres", "-c", "psql -d postgres -c 'SELECT 1' -t"],
                 )
                 if "1" in check:
                     return
@@ -803,6 +803,56 @@ print('Updated /etc/app_env:', list(additions.keys()))
 
     async def get_component_ip(self, session_id: str, component: str) -> Optional[str]:
         return None  # Docker uses hostname routing
+
+    async def stats(self, session_id: str, component: str) -> Optional[dict]:
+        """Return live CPU / memory stats for the session container via Docker stats API.
+
+        DockerBackend uses one supervisord container per session, so 'component'
+        is only used to decide whether to fetch (all components share the container).
+
+        Uses GET /containers/{name}/stats?stream=false  (one-shot, not streaming).
+        Computes CPU percent from cpu_stats / precpu_stats delta.
+        """
+        cname = self._container_name(session_id)
+        async with self._client() as client:
+            try:
+                resp = await client.get(
+                    f"{self._api_base}/containers/{cname}/stats",
+                    params={"stream": "false"},
+                    timeout=10.0,
+                )
+                if resp.status_code != 200:
+                    logger.debug("Docker stats failed for %s: %d", session_id[:8], resp.status_code)
+                    return None
+                data = resp.json()
+            except Exception as e:
+                logger.debug("Docker stats exception for %s: %s", session_id[:8], e)
+                return None
+
+        cpu_stats = data.get("cpu_stats", {})
+        precpu_stats = data.get("precpu_stats", {})
+        memory_stats = data.get("memory_stats", {})
+
+        # Compute CPU percent (standard Docker formula)
+        cpu_percent = None
+        try:
+            cpu_delta = cpu_stats["cpu_usage"]["total_usage"] - precpu_stats["cpu_usage"]["total_usage"]
+            system_delta = cpu_stats.get("system_cpu_usage", 0) - precpu_stats.get("system_cpu_usage", 0)
+            num_cpus = cpu_stats.get("online_cpus", 1)
+            if system_delta > 0 and cpu_delta > 0:
+                cpu_percent = round((cpu_delta / system_delta) * num_cpus * 100.0, 1)
+        except (KeyError, TypeError, ZeroDivisionError):
+            pass
+
+        # Memory in MB
+        mem_mb = None
+        try:
+            usage = memory_stats.get("usage", 0)
+            mem_mb = round(usage / (1024 * 1024), 1)
+        except (TypeError, ZeroDivisionError):
+            pass
+
+        return {"cpu_percent": cpu_percent, "memory_mb": mem_mb}
 
     # ------------------------------------------------------------------
     # Container creation (internal)

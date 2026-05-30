@@ -11,7 +11,7 @@ import TerminalPanel from '../panels/TerminalPanel'
 import CodePanel from '../panels/CodePanel'
 import AiPanel from '../panels/AiPanel'
 import FloatingWrapper from './FloatingWrapper'
-import { metricsEventSource, bootEventSource, getSessionInfo, applyState, setTraffic as apiSetTraffic, addComponent as apiAddComponent, removeComponent as apiRemoveComponent } from '../lib/api'
+import { metricsEventSource, bootEventSource, getSessionInfo, applyState, setTraffic as apiSetTraffic, addComponent as apiAddComponent, removeComponent as apiRemoveComponent, fetchManifest } from '../lib/api'
 import { useSessionLifecycle } from '../hooks/useSessionLifecycle'
 
 /* ── Shared context so panel components get live props ─────────── */
@@ -328,6 +328,7 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
   const [runningComponents, setRunningComponents] = useState(view?.running_components || [])
   const [lastComponentAdded, setLastComponentAdded] = useState(null)
   const [floatingPanels, setFloatingPanels] = useState([])
+  const [manifest, setManifest] = useState(null)
   const apiRef = useRef(null)
   const pendingRemoval = useRef(new Set())
   const sessionId = liveSessionId ?? view?.session_id
@@ -545,6 +546,14 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
     }
   }, [sessionId])
 
+  // Fetch manifest once session is ready (scenario-aware panels depend on it)
+  useEffect(() => {
+    if (!sessionId || !appReady) return
+    let cancelled = false
+    fetchManifest(sessionId).then(m => { if (!cancelled) setManifest(m) }).catch(() => {})
+    return () => { cancelled = true }
+  }, [sessionId, appReady])
+
   // Flash cells when they cross thresholds
   useEffect(() => {
     if (!metrics) return
@@ -610,6 +619,7 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
     currentState,
     transitioning,
     metrics,
+    manifest,
     addableComponents,
     runningComponents,
     lastComponentAdded,

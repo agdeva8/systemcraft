@@ -887,12 +887,16 @@ class SessionManager:
         If no  → backend.stream_logs() (direct mode, postgres-only container).
 
         Reconnects automatically on container restart (state transition).
+        Falls back to native backend.stream_logs() if tail -F fails repeatedly.
         """
         if not self._backend:
             logger.warning("No backend for log stream %s", session_id[:8])
             return
 
         retry_delay = 1.0
+        tail_failures = 0
+        MAX_TAIL_FAILURES = 3  # consecutive failures before switching to native stream
+
         while True:
             info = self._sessions.get(session_id)
             if not info:
@@ -901,30 +905,33 @@ class SessionManager:
             try:
                 # --- detect log file location -----------------
                 log_path = None
-                try:
-                    check = await self._backend.exec_in_component(
-                        session_id, 'app',
-                        ['sh', '-c',
-                         'if [ -f /var/log/supervisor/app.log ]; then echo /var/log/supervisor/app.log; '
-                         'elif [ -f /var/log/app/app.log ]; then echo /var/log/app/app.log; '
-                         'else echo none; fi'],
-                        tty=False,
-                    )
-                    chunks = []
-                    while True:
-                        chunk = await asyncio.wait_for(check.recv(), timeout=3.0)
-                        if not chunk:
-                            break
-                        chunks.append(chunk)
-                    await check.close()
-                    result = b''.join(chunks).decode(errors='replace').strip()
-                    if result not in ('none', ''):
-                        log_path = result
-                except Exception:
-                    pass
+                use_tail = False
+                if tail_failures < MAX_TAIL_FAILURES:
+                    try:
+                        check = await self._backend.exec_in_component(
+                            session_id, 'app',
+                            ['sh', '-c',
+                             'if [ -f /var/log/supervisor/app.log ]; then echo /var/log/supervisor/app.log; '
+                             'elif [ -f /var/log/app/app.log ]; then echo /var/log/app/app.log; '
+                             'else echo none; fi'],
+                            tty=False,
+                        )
+                        chunks = []
+                        while True:
+                            chunk = await asyncio.wait_for(check.recv(), timeout=3.0)
+                            if not chunk:
+                                break
+                            chunks.append(chunk)
+                        await check.close()
+                        result = b''.join(chunks).decode(errors='replace').strip()
+                        if result not in ('none', ''):
+                            log_path = result
+                            use_tail = True
+                    except Exception:
+                        pass
 
                 # --- pick stream source ------------------------------------
-                if log_path:
+                if use_tail and log_path:
                     stream_handle = await self._backend.exec_in_component(
                         session_id, 'app',
                         ['tail', '-F', log_path],
@@ -943,6 +950,11 @@ class SessionManager:
 
                     stream = _byte_stream(stream_handle)
                 else:
+                    if tail_failures >= MAX_TAIL_FAILURES:
+                        logger.info(
+                            "Log stream for %s: tail -F failed %d times, switching to native stream_logs",
+                            session_id[:8], tail_failures,
+                        )
                     stream = self._backend.stream_logs(session_id, 'app')
 
                 retry_delay = 1.0
@@ -951,6 +963,9 @@ class SessionManager:
                     async for entry in log_adapter.parse_log_stream(
                         stream, default_service="app"
                     ):
+                        # Reset tail failures on successful reading
+                        if use_tail:
+                            tail_failures = 0
                         buf = self._log_buffers.get(session_id)
                         queue = self._log_queues.get(session_id)
                         if buf is not None:
@@ -958,8 +973,10 @@ class SessionManager:
                         if queue is not None:
                             await queue.put(entry)
                 except Exception as exc:
-                    logger.debug("Log stream ended for %s: %s (will reconnect)",
-                                 session_id[:8], exc)
+                    if use_tail:
+                        tail_failures += 1
+                    logger.debug("Log stream ended for %s: %s (will reconnect, tail_failures=%d)",
+                                 session_id[:8], exc, tail_failures)
 
             except Exception as exc:
                 logger.debug("Log stream outer failed for %s: %s",

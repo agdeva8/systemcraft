@@ -312,6 +312,7 @@ async def metrics_endpoint():
         f"db_pool_size {db.DB_POOL_SIZE}",
         f"db_connections_active {db_active}",
         f"db_connections_waiting {db_waiting}",
+        f"process_cpu_seconds_total {m.process_cpu_seconds_total():.4f}",
     ]
 
     if REDIS_URL:

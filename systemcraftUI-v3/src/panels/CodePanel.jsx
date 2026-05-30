@@ -3,7 +3,7 @@ import Editor from '@monaco-editor/react'
 import { ChevronLeft, ChevronRight, Search, FolderOpen, SlidersHorizontal } from 'lucide-react'
 import { C } from '../theme'
 import { SessionCtx } from '../components/Session'
-import { applyConfig } from '../lib/api'
+import { applyConfig, fetchCodefile } from '../lib/api'
 
 // ── CSS var resolver (for Monaco/xterm — they need real hex, not var()) ──
 function readVar(name) {
@@ -116,187 +116,62 @@ function saveSettings(s) {
   try { localStorage.setItem('sc_editor_settings', JSON.stringify(s)) } catch {}
 }
 
-const FILES = {
-  'app/cache.py': {
-    language: 'python',
-    content: `import redis
-import os
-import random
-import logging
-
-logger = logging.getLogger(__name__)
-
-redis_client = redis.Redis(
-    host=os.getenv("REDIS_HOST", "redis"),
-    port=6379,
-    db=0,
-    decode_responses=True,
-    socket_connect_timeout=2,
-    socket_timeout=2,
-)
-
-# TODO: TTL is fixed — every key expires at the same time.
-# When cache fills and all 300s timers fire simultaneously,
-# every concurrent request slams Postgres at once (thundering herd).
-# How would you introduce variance so expiry is staggered?
-CACHE_TTL = 300
-
-
-def get_url(short_code: str):
-    """Retrieve redirect URL from cache. Returns None on miss."""
-    try:
-        cached = redis_client.get(f"url:{short_code}")
-        if cached:
-            logger.debug("cache_hit key=%s", short_code)
-        return cached
-    except redis.RedisError as e:
-        logger.warning("redis_error on get: %s", e)
-        return None
-
-
-def set_url(short_code: str, url: str) -> None:
-    """Store URL in cache. TTL is fixed — see TODO above."""
-    try:
-        ttl = CACHE_TTL   # ← all keys get identical TTL → expire together
-        redis_client.setex(f"url:{short_code}", ttl, url)
-        logger.debug("cache_set key=%s ttl=%d", short_code, ttl)
-    except redis.RedisError as e:
-        logger.warning("redis_error on set: %s", e)
-
-
-def invalidate_url(short_code: str) -> None:
-    """Remove URL from cache on write/delete."""
-    try:
-        redis_client.delete(f"url:{short_code}")
-    except redis.RedisError:
-        pass
-
-
-def get_stats() -> dict:
-    """Return cache performance stats."""
-    try:
-        info = redis_client.info("stats")
-        hits = info.get("keyspace_hits", 0)
-        misses = info.get("keyspace_misses", 0)
-        total = hits + misses
-        return {
-            "hits": hits,
-            "misses": misses,
-            "hit_ratio": round(hits / max(1, total), 4),
-            "ops_per_sec": info.get("instantaneous_ops_per_sec", 0),
-        }
-    except redis.RedisError:
-        return {"hits": 0, "misses": 0, "hit_ratio": 0, "ops_per_sec": 0}
-`,
-  },
-  'app/main.py': {
-    language: 'python',
-    content: `from fastapi import FastAPI, HTTPException
-from fastapi.responses import RedirectResponse
-import databases
-import os
-from cache import get_url, set_url
-
-DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://user:pass@postgres/urldb")
-
-# TODO: DB_POOL_SIZE is set to 95 out of max_connections=100.
-# This leaves almost no headroom. At traffic spikes, the pool
-# saturates before CPU does. What would you change here?
-DB_POOL_SIZE = 95
-
-app = FastAPI()
-database = databases.Database(DATABASE_URL, min_size=2, max_size=DB_POOL_SIZE)
-
-
-@app.on_event("startup")
-async def startup():
-    await database.connect()
-
-
-@app.on_event("shutdown")
-async def shutdown():
-    await database.disconnect()
-
-
-@app.get("/{short_code}")
-async def redirect(short_code: str):
-    cached = get_url(short_code)
-    if cached:
-        return RedirectResponse(url=cached)
-
-    query = "SELECT long_url FROM urls WHERE short_code = :code"
-    row = await database.fetch_one(query=query, values={"code": short_code})
-    if not row:
-        raise HTTPException(status_code=404, detail="URL not found")
-
-    set_url(short_code, row["long_url"])
-    return RedirectResponse(url=row["long_url"])
-
-
-@app.get("/health")
-async def health():
-    return {"status": "ok"}
-`,
-  },
-  'postgres/postgresql.conf': {
-    language: 'ini',
-    content: `# PostgreSQL configuration — url_shortener / state0_baseline
-# Engineered for connection exhaustion, not CPU saturation.
-
-listen_addresses = '*'
-port = 5432
-
-# TODO: max_connections is intentionally low here.
-# Combined with DB_POOL_SIZE=95 in the app, the connection
-# pool saturates before CPU does — which is the intended failure mode.
-# What is the proper fix: raise this limit or add a proxy?
-max_connections = 100
-
-shared_buffers = 128MB
-effective_cache_size = 512MB
-work_mem = 4MB
-maintenance_work_mem = 64MB
-
-log_min_duration_statement = 500
-log_connections = on
-log_disconnections = on
-log_lock_waits = on
-
-wal_level = replica
-max_wal_size = 1GB
-`,
-  },
+// ── Language detection from file extension ──────────────────────────
+function getLanguage(path) {
+  const ext = (path || '').split('.').pop()?.toLowerCase()
+  const map = {
+    py: 'python', js: 'javascript', ts: 'typescript', json: 'json',
+    yaml: 'yaml', yml: 'yaml', toml: 'toml', conf: 'ini', ini: 'ini',
+    cfg: 'ini', sql: 'sql', sh: 'shell', bash: 'shell', md: 'markdown',
+    xml: 'xml', html: 'html', css: 'css', dockerfile: 'dockerfile',
+    java: 'java', go: 'go', rs: 'rust', c: 'c', cpp: 'cpp', h: 'c',
+    proto: 'protobuf', env: 'shell',
+  }
+  return map[ext] || 'text'
 }
 
-const FILE_TREE = [
-  {
-    name: 'app',
-    children: [
-      { name: 'cache.py', path: 'app/cache.py', hasTodo: true },
-      { name: 'main.py', path: 'app/main.py', hasTodo: true },
-    ],
-  },
-  {
-    name: 'postgres',
-    children: [
-      { name: 'postgresql.conf', path: 'postgres/postgresql.conf', hasTodo: true },
-    ],
-  },
-]
+// ── Build file tree from manifest code_files ───────────────────────
+function buildFileTree(codeFiles) {
+  if (!codeFiles?.length) return []
+  const tree = {}
+  for (const f of codeFiles) {
+    const parts = f.path.split('/')
+    const dir = parts.slice(0, -1).join('/') || 'root'
+    const name = parts[parts.length - 1]
+    if (!tree[dir]) tree[dir] = []
+    tree[dir].push({ name, path: f.path, hasTodo: f.hasTodo })
+  }
+  return Object.entries(tree).map(([dir, children]) => ({ name: dir, children }))
+}
 
 function getTodoLines(content) {
+  if (!content) return []
   return content.split('\n').reduce((acc, line, i) => {
-    if (line.includes('# TODO:')) acc.push(i + 1)
+    if (line.includes('# TODO:') || line.includes('// TODO:') || line.includes('-- TODO:')) acc.push(i + 1)
     return acc
   }, [])
 }
 
-function FileTree({ activeFile, onSelect, applied }) {
-  const [expanded, setExpanded] = useState({ app: true, postgres: true })
+function FileTree({ tree, activeFile, onSelect, applied }) {
+  const [expanded, setExpanded] = useState(() => {
+    const initial = {}
+    if (tree) tree.forEach(dir => { initial[dir.name] = true })
+    return initial
+  })
+
+  useEffect(() => {
+    setExpanded(prev => {
+      const next = { ...prev }
+      tree.forEach(dir => { if (!(dir.name in next)) next[dir.name] = true })
+      return next
+    })
+  }, [tree])
+
+  if (!tree.length) return <div className="font-mono text-[0.625rem] text-ink4 px-3 py-2">no files</div>
 
   return (
     <div className="py-1">
-      {FILE_TREE.map(dir => (
+      {tree.map(dir => (
         <div key={dir.name}>
           <div
             onClick={() => setExpanded(e => ({ ...e, [dir.name]: !e[dir.name] }))}
@@ -355,18 +230,18 @@ function FileTree({ activeFile, onSelect, applied }) {
 }
 
 export default function CodePanel({ onApply, onContextChange, onAiOpen }) {
-  const { sessionId, appReady, lastComponentAdded, onClearLastComponentAdded } = useContext(SessionCtx)
-  const [activeFile, setActiveFile] = useState('app/cache.py')
+  const { sessionId, appReady, manifest, lastComponentAdded, onClearLastComponentAdded } = useContext(SessionCtx)
+  const [activeFile, setActiveFile] = useState('')
   const [componentBanner, setComponentBanner] = useState(null)
   const [applied, setApplied] = useState(false)
   const [explorerOpen, setExplorerOpen] = useState(true)
-  const [fileContents, setFileContents] = useState(() =>
-    Object.fromEntries(Object.entries(FILES).map(([k, v]) => [k, v.content]))
-  )
+  const [fileContents, setFileContents] = useState({})
+  const [fileLoading, setFileLoading] = useState({})
   const [todoLines, setTodoLines] = useState({})
   const [todoIndex, setTodoIndex] = useState(0)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settings, setSettings] = useState(loadSettings)
+  const fileTreeInitRef = useRef(false)
 
   const editorRef = useRef(null)
   const monacoRef = useRef(null)
@@ -375,9 +250,42 @@ export default function CodePanel({ onApply, onContextChange, onAiOpen }) {
   const tabsScrollRef = useRef(null)
   const settingsRef = useRef(settings)
   settingsRef.current = settings
-  const [openTabs, setOpenTabs] = useState(['app/cache.py'])
+  const [openTabs, setOpenTabs] = useState([])
 
-  const file = FILES[activeFile]
+  // Build dynamic file tree from manifest
+  const fileTree = useMemo(() => buildFileTree(manifest?.code_files), [manifest?.code_files])
+  const codeFilePaths = useMemo(() => new Set((manifest?.code_files || []).map(f => f.path)), [manifest?.code_files])
+
+  // Default-open the first file with hasTodo, else first file
+  useEffect(() => {
+    if (!manifest?.code_files?.length || fileTreeInitRef.current) return
+    const codeFiles = manifest.code_files
+    const firstTodo = codeFiles.find(f => f.hasTodo)
+    const first = firstTodo || codeFiles[0]
+    if (first) {
+      fileTreeInitRef.current = true
+      setActiveFile(first.path)
+      setOpenTabs([first.path])
+    }
+  }, [manifest?.code_files])
+
+  // Fetch file content when activeFile changes and we haven't loaded it yet
+  useEffect(() => {
+    if (!activeFile || !sessionId || fileContents[activeFile] !== undefined) return
+    setFileLoading(prev => ({ ...prev, [activeFile]: true }))
+    fetchCodefile(sessionId, activeFile)
+      .then(data => {
+        setFileContents(prev => ({ ...prev, [activeFile]: data.content || '' }))
+      })
+      .catch(() => {
+        setFileContents(prev => ({ ...prev, [activeFile]: '// Failed to load file' }))
+      })
+      .finally(() => {
+        setFileLoading(prev => ({ ...prev, [activeFile]: false }))
+      })
+  }, [activeFile, sessionId])
+
+  const language = getLanguage(activeFile)
 
   const openTab = useCallback((path) => {
     setOpenTabs(prev => prev.includes(path) ? prev : [...prev, path])
@@ -424,10 +332,10 @@ export default function CodePanel({ onApply, onContextChange, onAiOpen }) {
     return Object.entries(todoLines).flatMap(([f, lines]) =>
       lines.map(line => ({ file: f, line }))
     ).sort((a, b) => {
-      const order = Object.keys(FILES)
+      const order = (manifest?.code_files || []).map(cf => cf.path)
       return order.indexOf(a.file) - order.indexOf(b.file) || a.line - b.line
     }).map((t, idx) => ({ ...t, globalIdx: idx }))
-  }, [todoLines])
+  }, [todoLines, manifest?.code_files])
 
   const jumpToTodo = useCallback((direction = 'next') => {
     const editor = editorRef.current
@@ -463,20 +371,20 @@ export default function CodePanel({ onApply, onContextChange, onAiOpen }) {
 
   // Report active file context to Session-level AI panel
   useEffect(() => {
-    if (onContextChange) {
+    if (onContextChange && activeFile) {
       onContextChange({
         path: activeFile,
         content: fileContents[activeFile] || '',
-        language: FILES[activeFile]?.language || 'text',
+        language,
       })
     }
-  }, [activeFile, onContextChange])
+  }, [activeFile, onContextChange, fileContents, language])
 
   // Auto-navigate when a component is added
   useEffect(() => {
     if (!lastComponentAdded) return
     const { component, opens_file } = lastComponentAdded
-    if (opens_file && FILES[opens_file]) {
+    if (opens_file && codeFilePaths.has(opens_file)) {
       openTab(opens_file)
       setComponentBanner({ component, opens_file })
     }
@@ -506,13 +414,6 @@ export default function CodePanel({ onApply, onContextChange, onAiOpen }) {
     applyDecorations()
     setTimeout(() => jumpToTodo('current'), 100)
   }
-
-  useEffect(() => {
-    Object.entries(FILES).forEach(([path, f]) => {
-      const lines = getTodoLines(f.content)
-      setTodoLines(prev => ({ ...prev, [path]: lines }))
-    })
-  }, [])
 
   useEffect(() => {
     applyDecorations()
@@ -548,10 +449,15 @@ export default function CodePanel({ onApply, onContextChange, onAiOpen }) {
 
   const totalTodos = allTodos.length
   const hasTodo = totalTodos > 0 && !applied
+  const isLoading = fileLoading[activeFile]
+  const hasContent = activeFile && fileContents[activeFile] !== undefined
 
   const scrollTabs = (dir) => {
     if (tabsScrollRef.current) tabsScrollRef.current.scrollLeft += dir * 120
   }
+
+  // Resolve which service/dir the active file belongs to (for apply bar label)
+  const applyService = activeFile ? activeFile.split('/')[0] : 'app'
 
   return (
     <div className="h-full flex bg-bg1 overflow-hidden">
@@ -562,7 +468,7 @@ export default function CodePanel({ onApply, onContextChange, onAiOpen }) {
             <div className="font-mono text-[0.5625rem] text-ink4 tracking-[0.06em] uppercase flex-1">Explorer</div>
           </div>
           <div className="flex-1 overflow-y-auto">
-            <FileTree activeFile={activeFile} onSelect={openTab} applied={applied} />
+            <FileTree tree={fileTree} activeFile={activeFile} onSelect={openTab} applied={applied} />
           </div>
         </div>
       )}
@@ -689,10 +595,10 @@ export default function CodePanel({ onApply, onContextChange, onAiOpen }) {
         {/* Breadcrumb */}
         <div className="px-4 py-1 bg-bg1 border-b border-line1 shrink-0 flex items-center justify-between">
           <div className="font-mono text-[0.5625rem] text-ink4">
-            {activeFile.split('/').join(' › ')}
+            {activeFile ? activeFile.split('/').join(' › ') : 'no file open'}
           </div>
           <div className="font-mono text-[0.5625rem] text-ink4">
-            {file?.language}
+            {language}
           </div>
         </div>
 
@@ -728,10 +634,15 @@ export default function CodePanel({ onApply, onContextChange, onAiOpen }) {
         <div className="flex-1 min-h-0 flex overflow-hidden">
           {/* Monaco */}
           <div className="flex-1 min-w-0 overflow-hidden">
-            {file && (
+            {isLoading && (
+              <div className="flex items-center justify-center h-full">
+                <div className="font-mono text-[0.6875rem] text-ink3">loading…</div>
+              </div>
+            )}
+            {!isLoading && hasContent && (
               <Editor
                 height="100%"
-                language={file.language}
+                language={language}
                 value={fileContents[activeFile]}
                 theme={settings.theme}
                 beforeMount={handleEditorWillMount}
@@ -758,42 +669,47 @@ export default function CodePanel({ onApply, onContextChange, onAiOpen }) {
                 }}
               />
             )}
+            {!isLoading && !hasContent && activeFile && (
+              <div className="flex items-center justify-center h-full">
+                <div className="font-mono text-[0.6875rem] text-ink3">select a file to edit</div>
+              </div>
+            )}
+            {!activeFile && (
+              <div className="flex items-center justify-center h-full">
+                <div className="font-mono text-[0.6875rem] text-ink3">select a file to edit</div>
+              </div>
+            )}
           </div>
         </div>
 
         {/* Apply bar */}
-        {(() => {
-          const svc = activeFile.startsWith('postgres/') ? 'postgres'
-                    : activeFile.startsWith('redis/') ? 'redis'
-                    : 'app'
-          return (
-            <div
-              className="px-4 py-[0.875rem] border-t border-line1 shrink-0 flex items-center justify-end gap-3 transition-colors duration-300"
-              style={{ backgroundColor: applied ? C.okSoft : C.bg1 }}
+        {activeFile && (
+          <div
+            className="px-4 py-[0.875rem] border-t border-line1 shrink-0 flex items-center justify-end gap-3 transition-colors duration-300"
+            style={{ backgroundColor: applied ? C.okSoft : C.bg1 }}
+          >
+            {applied && (
+              <div className="font-mono text-[0.5625rem] text-ok flex items-center gap-1">
+                ✓ pushed to {applyService} · reloading
+              </div>
+            )}
+            <button
+              onClick={handleApply}
+              disabled={applied || !appReady}
+              className="font-mono text-xs font-semibold rounded px-4 py-1.5 shrink-0 transition-opacity disabled:cursor-default disabled:opacity-35"
+              style={{
+                color: applied ? C.ok : C.bg0,
+                backgroundColor: applied ? 'transparent' : C.accent,
+                border: applied ? `1px solid color-mix(in srgb, ${C.ok} 33%, transparent)` : `1px solid ${C.accent}`,
+                cursor: (applied || !appReady) ? 'default' : 'pointer',
+              }}
+              onMouseEnter={e => { if (!applied && appReady) e.currentTarget.style.opacity = '0.88' }}
+              onMouseLeave={e => { if (!applied && appReady) e.currentTarget.style.opacity = '1' }}
             >
-              {applied && (
-                <div className="font-mono text-[0.5625rem] text-ok flex items-center gap-1">
-                  ✓ pushed to {svc} · reloading
-                </div>
-              )}
-              <button
-                onClick={handleApply}
-                disabled={applied || !appReady}
-                className="font-mono text-xs font-semibold rounded px-4 py-1.5 shrink-0 transition-opacity disabled:cursor-default disabled:opacity-35"
-                style={{
-                  color: applied ? C.ok : C.bg0,
-                  backgroundColor: applied ? 'transparent' : C.accent,
-                  border: applied ? `1px solid color-mix(in srgb, ${C.ok} 33%, transparent)` : `1px solid ${C.accent}`,
-                  cursor: (applied || !appReady) ? 'default' : 'pointer',
-                }}
-                onMouseEnter={e => { if (!applied && appReady) e.currentTarget.style.opacity = '0.88' }}
-                onMouseLeave={e => { if (!applied && appReady) e.currentTarget.style.opacity = '1' }}
-              >
-                {applied ? '✓ Applied' : `▶ Reload ${svc}`}
-              </button>
-            </div>
-          )
-        })()}
+              {applied ? '✓ Applied' : `▶ Reload ${applyService}`}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Editor settings modal */}

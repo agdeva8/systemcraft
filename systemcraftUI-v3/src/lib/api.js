@@ -257,6 +257,12 @@ export async function fetchScaleConfig() {
   return res.json()
 }
 
+export async function fetchManifest(session_id) {
+  const res = await fetch(`${API_BASE}/api/session/${session_id}/manifest`)
+  if (!res.ok) throw new Error(`manifest fetch failed: ${res.status}`)
+  return res.json()
+}
+
 export async function registerUser(userTag, username) {
   try {
     const res = await fetch((import.meta.env.VITE_API_URL || '') + '/api/user/me', {

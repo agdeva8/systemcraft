@@ -419,8 +419,66 @@ function RedisInspector({ internals, loading }) {
   )
 }
 
+/* ── Kafka internals inspector ───────────────────────────────── */
+function KafkaInspector({ internals, loading }) {
+  if (loading) return <div style={{ ...MONO, fontSize: '0.6875rem', color: C.ink4, padding: '8px 0' }}>loading internals…</div>
+  if (!internals || internals.error) return <div style={{ ...MONO, fontSize: '0.6875rem', color: C.warn, padding: '8px 0' }}>{internals?.error || 'no data'}</div>
+
+  const partitions = internals.partitions || []
+  const totalLag = internals.total_lag ?? partitions.reduce((sum, p) => sum + (p.lag || 0), 0)
+  const partitionCount = internals.partition_count ?? partitions.length
+  const consumerCount = internals.consumer_count ?? 0
+
+  return (
+    <>
+      <InspectorSection title="Overview">
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: '0.75rem', marginBottom: '0.4rem' }}>
+          <span style={{ fontSize: '0.6875rem', color: C.ink4, ...MONO }}>total lag</span>
+          <span style={{ fontSize: '0.6875rem', color: totalLag > 1000 ? C.crit : totalLag > 100 ? C.warn : C.ok, textAlign: 'right', ...MONO, fontWeight: 600 }}>{totalLag}</span>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: '0.75rem', marginBottom: '0.4rem' }}>
+          <span style={{ fontSize: '0.6875rem', color: C.ink4, ...MONO }}>partitions</span>
+          <span style={{ fontSize: '0.6875rem', color: C.ink1, textAlign: 'right', ...MONO, fontWeight: 600 }}>{partitionCount}</span>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: '0.75rem', marginBottom: '0.4rem' }}>
+          <span style={{ fontSize: '0.6875rem', color: C.ink4, ...MONO }}>consumers</span>
+          <span style={{ fontSize: '0.6875rem', color: C.ink1, textAlign: 'right', ...MONO, fontWeight: 600 }}>{consumerCount}</span>
+        </div>
+      </InspectorSection>
+      {partitions.length > 0 && (
+        <InspectorSection title={`Partitions (${partitions.length})`}>
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+              <thead>
+                <tr style={{ borderBottom: `1px solid ${C.line1}` }}>
+                  <th style={{ fontSize: '0.5625rem', color: C.ink4, ...MONO, textAlign: 'left', padding: '2px 6px' }}>#</th>
+                  <th style={{ fontSize: '0.5625rem', color: C.ink4, ...MONO, textAlign: 'right', padding: '2px 6px' }}>current offset</th>
+                  <th style={{ fontSize: '0.5625rem', color: C.ink4, ...MONO, textAlign: 'right', padding: '2px 6px' }}>log end</th>
+                  <th style={{ fontSize: '0.5625rem', color: C.ink4, ...MONO, textAlign: 'right', padding: '2px 6px' }}>lag</th>
+                  <th style={{ fontSize: '0.5625rem', color: C.ink4, ...MONO, textAlign: 'left', padding: '2px 6px' }}>consumer</th>
+                </tr>
+              </thead>
+              <tbody>
+                {partitions.map((p, i) => (
+                  <tr key={i} style={{ borderBottom: `1px solid ${C.line1}` }}>
+                    <td style={{ fontSize: '0.6rem', color: C.ink2, ...MONO, padding: '2px 6px' }}>{p.partition}</td>
+                    <td style={{ fontSize: '0.6rem', color: C.ink2, ...MONO, textAlign: 'right', padding: '2px 6px' }}>{p.current_offset ?? '—'}</td>
+                    <td style={{ fontSize: '0.6rem', color: C.ink2, ...MONO, textAlign: 'right', padding: '2px 6px' }}>{p.log_end_offset ?? '—'}</td>
+                    <td style={{ fontSize: '0.6rem', color: (p.lag || 0) > 500 ? C.crit : (p.lag || 0) > 50 ? C.warn : C.ok, textAlign: 'right', ...MONO, fontWeight: 600, padding: '2px 6px' }}>{p.lag ?? '—'}</td>
+                    <td style={{ fontSize: '0.6rem', color: C.ink3, ...MONO, padding: '2px 6px' }}>{p.consumer || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </InspectorSection>
+      )}
+    </>
+  )
+}
+
 /* ── Inspector ──────────────────────────────────────────────────── */
-function Inspector({ node, onClose, onRename, sessionId, metrics }) {
+function Inspector({ node, onClose, onRename, sessionId, metrics, manifest }) {
   const [editing, setEditing] = useState(false)
   const [draftName, setDraftName] = useState('')
   const [internals, setInternals] = useState(null)
@@ -433,14 +491,15 @@ function Inspector({ node, onClose, onRename, sessionId, metrics }) {
 
     if (!node || !sessionId) return
     const nodeId = node.id
-    if (nodeId === 'postgres' || nodeId === 'redis') {
+    // Only fetch internals for datastores declared in the manifest
+    if (manifest?.internals?.includes(nodeId)) {
       setLoadingInternals(true)
       fetchInternals(sessionId, nodeId)
         .then(setInternals)
         .catch(() => setInternals({ error: 'fetch failed' }))
         .finally(() => setLoadingInternals(false))
     }
-  }, [node?.id, sessionId])
+  }, [node?.id, sessionId, manifest?.internals])
 
   if (!node) return null
   const { name, port, state, status } = node.data
@@ -459,6 +518,7 @@ function Inspector({ node, onClose, onRename, sessionId, metrics }) {
       case 'app':      return <AppInspector metrics={metrics} />
       case 'postgres': return <PostgresInspector internals={internals} loading={loadingInternals} />
       case 'redis':    return <RedisInspector internals={internals} loading={loadingInternals} />
+      case 'kafka':    return <KafkaInspector internals={internals} loading={loadingInternals} />
       default:         return null
     }
   }
@@ -651,7 +711,7 @@ function footerMessage(metrics) {
 }
 
 export default function DiagramPanel({ traffic = 2340 }) {
-  const { metrics, scenario, currentState, transitioning, onTransitionState, sessionId, addableComponents, runningComponents, onAddComponent, onRemoveComponent } = useContext(SessionCtx)
+  const { metrics, scenario, currentState, transitioning, onTransitionState, sessionId, manifest, addableComponents, runningComponents, onAddComponent, onRemoveComponent } = useContext(SessionCtx)
   const [inspectedId, setInspectedId] = useState(null)
   const [addAnchor, setAddAnchor] = useState(null)
   const [bgDotColor, setBgDotColor] = useState(() => readCSSVar('--border'))
@@ -953,6 +1013,7 @@ export default function DiagramPanel({ traffic = 2340 }) {
         onRename={handleRename}
         sessionId={sessionId}
         metrics={metrics}
+        manifest={manifest}
       />
     </div>
   )

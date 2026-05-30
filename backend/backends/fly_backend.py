@@ -48,26 +48,52 @@ FLY_REGION = os.getenv("FLY_REGION", "iad")
 
 
 class FlyExecHandle:
-    """ExecHandle backed by Fly's exec WebSocket."""
+    """ExecHandle backed by Fly's exec WebSocket.
+
+    Resilient to transient 6PN hiccups — does not permanently close on
+    non-fatal exceptions. Only marks closed when the WS actually closes
+    or after MAX_TRANSIENT consecutive errors.
+    """
+
+    MAX_TRANSIENT = 5  # consecutive transient errors before giving up
 
     def __init__(self, ws):
         self._ws = ws
         self._closed = False
+        self._transient_count = 0
 
     async def send(self, data: bytes) -> None:
         if self._closed:
             raise ExecError("exec connection closed")
-        await self._ws.send(data)
+        try:
+            await self._ws.send(data)
+            self._transient_count = 0
+        except Exception as e:
+            self._transient_count += 1
+            if self._transient_count >= self.MAX_TRANSIENT:
+                self._closed = True
+            raise ExecError(f"exec send failed: {e}") from e
 
     async def recv(self) -> bytes:
         if self._closed:
             return b""
         try:
             data = await self._ws.recv()
+            self._transient_count = 0
             # websockets may return str (text frame) for pings etc — encode to bytes
             return data if isinstance(data, bytes) else data.encode()
-        except Exception:
+        except websockets.exceptions.ConnectionClosed as e:
+            # Real close — permanent
+            logger.debug("Fly exec WS closed: %s", e)
             self._closed = True
+            return b""
+        except Exception as e:
+            # Transient blip (TimeoutError, network hiccup, etc.)
+            self._transient_count += 1
+            logger.debug("Fly exec transient error (%d/%d): %s",
+                         self._transient_count, self.MAX_TRANSIENT, e)
+            if self._transient_count >= self.MAX_TRANSIENT:
+                self._closed = True
             return b""
 
     async def close(self) -> None:
@@ -630,6 +656,135 @@ class FlyBackend:
     def get_app_ip(self, session_id: str) -> Optional[str]:
         """Return cached app private IPv6 for metrics/logs access."""
         return self._app_ips.get(session_id)
+
+    # Per-component CPU rate state (for process_cpu_seconds_total deltas)
+    _cpu_rates: dict[str, dict] = {}  # key = f"{session_id}:{component}" → {cpu_s, ts}
+
+    async def stats(self, session_id: str, component: str) -> Optional[dict]:
+        """Return live CPU / memory stats for a Fly Machine.
+
+        For 'app': fetches the app's /metrics endpoint and computes CPU percent
+        from process_cpu_seconds_total rate (cross-platform, no /proc/stat).
+
+        For other components: falls back to /proc/stat exec via term_service
+        (with improved FlyExecHandle resilience).
+        """
+        if component == "app":
+            return await self._app_stats(session_id)
+        # Fallback: /proc/stat exec for postgres / redis / kafka
+        try:
+            cpu = await self._read_proc_stat_cpu(session_id, component)
+            return {"cpu_percent": cpu, "memory_mb": None}
+        except Exception:
+            return None
+
+    async def _app_stats(self, session_id: str) -> Optional[dict]:
+        """Fetch app /metrics, compute CPU from process_cpu_seconds_total rate."""
+        import time as _time
+        app_ip = self._app_ips.get(session_id)
+        if not app_ip:
+            try:
+                app_ip = await self._get_machine_private_ip(session_id, "app")
+                self._app_ips[session_id] = app_ip
+            except Exception:
+                return None
+
+        url = f"http://[{app_ip}]:8080/metrics"
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                resp = await client.get(url)
+                if resp.status_code != 200:
+                    return None
+                text = resp.text
+        except Exception:
+            return None
+
+        # Parse process_cpu_seconds_total from Prometheus text
+        cpu_seconds = None
+        for line in text.splitlines():
+            if line.startswith("process_cpu_seconds_total"):
+                parts = line.split()
+                if len(parts) >= 2:
+                    try:
+                        cpu_seconds = float(parts[1])
+                    except ValueError:
+                        pass
+                break
+
+        if cpu_seconds is None:
+            return None
+
+        key = f"{session_id}:app"
+        prev = FlyBackend._cpu_rates.get(key)
+        FlyBackend._cpu_rates[key] = {"cpu_s": cpu_seconds, "ts": _time.time()}
+
+        if prev is None:
+            return {"cpu_percent": None, "memory_mb": None}  # need two samples
+
+        elapsed = _time.time() - prev["ts"]
+        if elapsed < 0.5:
+            return {"cpu_percent": 0.0, "memory_mb": None}
+
+        cpu_delta = cpu_seconds - prev["cpu_s"]
+        # process_cpu_seconds_total is cumulative seconds; rate = delta / elapsed
+        # as a percentage of 1 CPU core (100% = 1 full core saturated)
+        if cpu_delta > 0 and elapsed > 0:
+            cpu_percent = round((cpu_delta / elapsed) * 100.0, 1)
+        else:
+            cpu_percent = 0.0
+
+        return {"cpu_percent": min(cpu_percent, 100.0 * 4), "memory_mb": None}
+
+    async def _read_proc_stat_cpu(self, session_id: str, component: str) -> Optional[float]:
+        """Read /proc/stat via term_service exec, compute CPU percent from delta."""
+        import time as _time
+        key = f"{session_id}:{component}_procstat"
+        try:
+            handle = await self.exec_in_component(
+                session_id, component, ["cat", "/proc/stat"], tty=False
+            )
+            chunks = []
+            while True:
+                chunk = await asyncio.wait_for(handle.recv(), timeout=5.0)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            await handle.close()
+            out = b"".join(chunks).decode(errors="replace")
+        except Exception:
+            return None
+
+        first_line = out.splitlines()[0] if out.splitlines() else ""
+        parts = first_line.split()
+        if len(parts) < 5:
+            return None
+        try:
+            user = int(parts[1])
+            nice = int(parts[2])
+            system = int(parts[3])
+            idle = int(parts[4])
+        except (ValueError, IndexError):
+            return None
+
+        total = user + nice + system + idle
+        now = _time.time()
+        prev = FlyBackend._cpu_rates.get(key)
+        FlyBackend._cpu_rates[key] = {"cpu_s": total, "idle": idle, "ts": now}
+
+        if prev is None:
+            return None
+
+        elapsed = now - prev["ts"]
+        if elapsed < 0.5:
+            return None
+
+        total_delta = total - prev["cpu_s"]
+        idle_delta = idle - prev["idle"]
+        if total_delta <= 0:
+            return None
+
+        cpu_pct = 100.0 - (idle_delta / total_delta * 100.0)
+        return round(max(0.0, min(cpu_pct, 100.0)), 1)
 
     async def set_k6_vus(
         self,

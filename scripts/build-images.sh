@@ -23,5 +23,9 @@ build_image "sc/url-shortener-state1"     "sc/url-shortener-state1:latest"      
 build_image "sc/url-shortener-state2"     "sc/url-shortener-state2:latest"        "infra/images/url_shortener/state2_thundering_herd/Dockerfile"
 build_image "sc/url-shortener-state3"     "sc/url-shortener-state3:latest"        "infra/images/url_shortener/state3_hotkey/Dockerfile"
 
+build_image "sc/stream_proc-base"         "sc/stream_proc-base:latest"            "infra/images/stream_proc/Dockerfile.base"
+build_image "sc/stream-proc-state0"       "sc/stream-proc-state0:latest"          "infra/images/stream_proc/state0_baseline/Dockerfile"
+build_image "sc/stream-proc-state1"       "sc/stream-proc-state1:latest"          "infra/images/stream_proc/state1_partitioned/Dockerfile"
+
 echo ""
 echo "All builds completed successfully."

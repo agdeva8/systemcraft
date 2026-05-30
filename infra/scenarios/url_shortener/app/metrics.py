@@ -1,4 +1,6 @@
 import logging
+import os
+import time
 
 log = logging.getLogger("urlshortener")
 
@@ -9,6 +11,10 @@ request_errors = 0
 hot_key_count = 0
 latency_sum = 0.0
 latency_count = 0
+
+# Cumulative process CPU seconds (user + system).
+# Cross-platform: os.times() returns (user, system, children_user, children_system, elapsed).
+_cpu_start = os.times()
 
 
 def record_request(elapsed, error=False):
@@ -29,3 +35,9 @@ def avg_latency():
     if latency_count == 0:
         return 0.0
     return latency_sum / latency_count
+
+
+def process_cpu_seconds_total() -> float:
+    """Cumulative CPU seconds used by this process (user + system)."""
+    t = os.times()
+    return (t.user - _cpu_start.user) + (t.system - _cpu_start.system)

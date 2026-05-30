@@ -50,26 +50,6 @@ const WS_BASE = API_BASE
   ? API_BASE.replace(/^http/, 'ws')
   : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`
 
-const ALL_TABS = [
-  { id: 'postgres', label: 'postgres' },
-  { id: 'redis',    label: 'redis' },
-  { id: 'app',      label: 'app shell' },
-  { id: 'logs',     label: 'app logs' },
-]
-
-function getAvailableTabs(sessionState, runningComponents = []) {
-  if (runningComponents.includes('redis') || runningComponents.includes('redis:booting')) {
-    return ALL_TABS
-  }
-  const STATES_WITH_REDIS = ['state1_cache', 'state2_thundering_herd', 'state3_hotkey']
-  if (sessionState && STATES_WITH_REDIS.some(s => sessionState.includes(s))) {
-    return ALL_TABS
-  }
-  return ALL_TABS.filter(t => t.id !== 'redis')
-}
-
-const TERMINAL_SERVICES = new Set(['postgres', 'redis', 'app'])
-
 function ConnectionStatus({ status }) {
   if (!status || status.level === 'connected') return null
   const color = status.level === 'error' ? C.crit : C.ink3
@@ -284,14 +264,24 @@ function TerminalTab({ sessionId, service, active, canConnect }) {
 }
 
 export default function TerminalPanel() {
-  const { sessionId, currentState, runningComponents, terminalsReady, bootComplete } = useContext(SessionCtx)
-  const tabs = getAvailableTabs(currentState, runningComponents)
-  const [activeTab, setActiveTab] = useState('postgres')
+  const { sessionId, manifest, terminalsReady, bootComplete } = useContext(SessionCtx)
+
+  // Derive terminal tabs from manifest; always include 'logs' as a pseudo-tab
+  const terminalNames = manifest?.terminals || []
+  const tabs = [
+    ...terminalNames.map(id => ({ id, label: id === 'app' ? 'app shell' : id })),
+    { id: 'logs', label: 'app logs' },
+  ]
+  const TERMINAL_SERVICES = new Set(terminalNames)
+
+  const [activeTab, setActiveTab] = useState('')
   const tabsScrollRef = useRef(null)
 
+  // Set default active tab when tabs change
   useEffect(() => {
+    if (!tabs.length) return
     if (!tabs.find(t => t.id === activeTab)) {
-      setActiveTab(tabs[0]?.id || 'postgres')
+      setActiveTab(tabs[0]?.id || '')
     }
   }, [tabs, activeTab])
 

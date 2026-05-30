@@ -8,13 +8,10 @@ export default function ConceptBootPage({ concept, sessionId, bootError, onRetry
 
   const steps = [
     { key: 'init', text: '▶  initializing session...', color: C.ink3 },
-    { key: 'postgres', text: '✓  postgres         up', color: C.ok },
     { key: 'app', text: '✓  app server        up', color: C.ok },
+    ...(concept?.stack || []).map(s => ({ key: s, text: `✓  ${s.padEnd(17)}up`, color: C.ok })),
+    { key: 'metrics', text: '✓  metrics           streaming', color: C.ok },
   ]
-  if (concept?.stack?.includes('redis')) {
-    steps.push({ key: 'redis', text: '✓  redis            up', color: C.ok })
-  }
-  steps.push({ key: 'metrics', text: '✓  metrics           streaming', color: C.ok })
 
   const clearPending = () => {
     timeoutsRef.current.forEach(clearTimeout)
@@ -34,7 +31,7 @@ export default function ConceptBootPage({ concept, sessionId, bootError, onRetry
 
   useEffect(() => {
     if (flushedRef.current) return
-    const delays = [0, 1200, 2200, 3000, 4000]
+    const delays = steps.map((_, i) => i * 1000 + (i > 0 ? 200 : 0))
     steps.forEach((step, i) => {
       const tid = setTimeout(() => {
         if (flushedRef.current) return

@@ -1,6 +1,6 @@
 \set PROMPT1 'sql> '
 \set PROMPT2 'sql> '
 \set HISTFILE ~/.psql_history
-\pset null 'NULL'
 \encoding utf8
 \set ON_ERROR_ROLLBACK interactive
+-- \pset null 'NULL'  (disabled: prints "Null display is NULL" banner noise on connect)

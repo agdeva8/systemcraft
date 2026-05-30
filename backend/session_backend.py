@@ -252,6 +252,18 @@ class SessionBackend(Protocol):
         """Return the host-mapped port for a container's internal port."""
         ...
 
+    async def stats(
+        self,
+        session_id: str,
+        component: str,
+    ) -> Optional[dict]:
+        """Return live CPU / memory stats for a component.
+
+        Returns dict with keys 'cpu_percent' (float 0-100) and 'memory_mb' (float),
+        or None if stats are unavailable for this component/platform.
+        """
+        ...
+
     async def get_component_ip(
         self,
         session_id: str,

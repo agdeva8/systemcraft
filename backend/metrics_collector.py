@@ -3,6 +3,8 @@ import logging
 import time
 from typing import Optional
 
+from catalog_data import scenario_db_name
+
 logger = logging.getLogger(__name__)
 
 _prev: dict = {}  # session_id → {total, errors, ts}
@@ -194,8 +196,26 @@ async def collect(backend, session_id: str, app_port: Optional[int] = None, app_
     redis_mem = m.get("redis_memory_used_mb")
     redis_memory_mb = round(redis_mem, 1) if redis_mem is not None else None
 
-    db_cpu = await _read_cpu(backend, session_id, "postgres")
-    app_cpu = await _read_cpu(backend, session_id, "app")
+    # CPU: prefer platform stats() API (reliable native), fall back to /proc/stat exec
+    db_cpu = None
+    app_cpu = None
+    try:
+        db_stats = await backend.stats(session_id, "postgres")
+        if db_stats and db_stats.get("cpu_percent") is not None:
+            db_cpu = db_stats["cpu_percent"]
+    except Exception:
+        pass
+    if db_cpu is None:
+        db_cpu = await _read_cpu(backend, session_id, "postgres")
+
+    try:
+        app_stats = await backend.stats(session_id, "app")
+        if app_stats and app_stats.get("cpu_percent") is not None:
+            app_cpu = app_stats["cpu_percent"]
+    except Exception:
+        pass
+    if app_cpu is None:
+        app_cpu = await _read_cpu(backend, session_id, "app")
 
     return {
         "ts": ts,
@@ -213,8 +233,9 @@ async def collect(backend, session_id: str, app_port: Optional[int] = None, app_
     }
 
 
-async def postgres_internals(backend, session_id: str) -> dict:
-    psql = ["psql", "-U", "postgres", "-d", "urlshortener", "-t", "-c"]
+async def postgres_internals(backend, session_id: str, scenario: str = "url_shortener") -> dict:
+    db_name = scenario_db_name(scenario)
+    psql = ["psql", "-U", "postgres", "-d", db_name, "-t", "-c"]
 
     active_sql = "SELECT count(*) FROM pg_stat_activity WHERE state='active';"
     waiting_sql = "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock';"
@@ -268,6 +289,132 @@ async def postgres_internals(backend, session_id: str) -> dict:
         "cpu_percent": None,
         "index_hit_rate": safe_float(hit_rate_out),
     }
+
+
+def parse_kafka_consumer_groups(text: str) -> dict:
+    """Parse stdout from kafka-consumer-groups.sh --describe --group <name>.
+
+    Returns a dict with 'partitions' list and metadata, or an error dict.
+    """
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+
+    if not lines:
+        return {"available": False, "error": "no output from kafka-consumer-groups.sh"}
+
+    header = lines[0].upper()
+    if "CONSUMER GROUP" in header and "HAS NO ACTIVE MEMBERS" in header:
+        # Group exists but has no members
+        return {"available": False, "error": "group has no active members"}
+
+    # Find the column header line (starts with GROUP or contains TOPIC PARTITION)
+    data_start = 0
+    for i, line in enumerate(lines):
+        if "GROUP" in line.upper() and "TOPIC" in line.upper() and "PARTITION" in line.upper():
+            data_start = i + 1
+            # Build column map from header
+            cols = line.split()
+            break
+    else:
+        # No header found — maybe error text
+        joined = " ".join(lines[:3])
+        if "not available" in joined.lower() or "can't connect" in joined.lower():
+            return {"available": False, "error": joined[:200]}
+        if "consumer group" in joined.lower() and ("not exist" in joined.lower() or "not ready" in joined.lower() or "does not exist" in joined.lower()):
+            return {"available": False, "error": "consumer group not ready or does not exist"}
+        return {"available": False, "error": joined[:200] if joined else "unrecognized output format"}
+
+    def _col_index(heading: str, col_names: list[str]) -> int:
+        """Find index of a column by its heading."""
+        for idx, c in enumerate(col_names):
+            if c.upper() == heading.upper():
+                return idx
+        return -1
+
+    idx_partition = _col_index("PARTITION", cols)
+    idx_current_offset = _col_index("CURRENT-OFFSET", cols)
+    idx_log_end_offset = _col_index("LOG-END-OFFSET", cols)
+    idx_lag = _col_index("LAG", cols)
+    idx_consumer = _col_index("CONSUMER-ID", cols)
+
+    partitions = []
+    consumer_ids: set[str] = set()
+
+    for line in lines[data_start:]:
+        parts = line.split()
+        if len(parts) < max(
+            idx_partition, idx_current_offset, idx_log_end_offset, idx_lag, idx_consumer
+        ) + 1:
+            continue
+
+        def _int(idx: int) -> int:
+            try:
+                return int(parts[idx])
+            except (ValueError, IndexError):
+                return 0
+
+        consumer = parts[idx_consumer] if idx_consumer >= 0 and idx_consumer < len(parts) else "-"
+        if consumer and consumer != "-":
+            consumer_ids.add(consumer)
+
+        partitions.append({
+            "partition": _int(idx_partition),
+            "current_offset": _int(idx_current_offset),
+            "log_end_offset": _int(idx_log_end_offset),
+            "lag": _int(idx_lag),
+            "consumer": consumer,
+        })
+
+    total_lag = sum(p["lag"] for p in partitions)
+
+    return {
+        "available": True,
+        "partitions": partitions,
+        "total_lag": total_lag,
+        "partition_count": len(partitions),
+        "consumer_count": len(consumer_ids),
+    }
+
+
+async def kafka_internals(backend, session_id: str) -> dict:
+    """Collect Kafka internals: consumer group lag, partitions, consumer count."""
+    desc_cmd = [
+        "/opt/kafka/bin/kafka-consumer-groups.sh",
+        "--bootstrap-server", "localhost:9092",
+        "--describe", "--group", "analytics",
+    ]
+    topics_cmd = [
+        "/opt/kafka/bin/kafka-topics.sh",
+        "--bootstrap-server", "localhost:9092",
+        "--describe", "--topic", "events",
+    ]
+
+    desc_out, topics_out = await asyncio.gather(
+        _exec_in_backend(backend, session_id, "kafka", desc_cmd),
+        _exec_in_backend(backend, session_id, "kafka", topics_cmd),
+    )
+
+    if desc_out is None:
+        return {"available": False, "error": "kafka unreachable"}
+
+    parsed = parse_kafka_consumer_groups(desc_out)
+
+    if not parsed.get("available"):
+        return parsed
+
+    # Determine topic from topics output
+    topic = "events"
+    if topics_out:
+        for line in topics_out.splitlines():
+            line = line.strip()
+            if line.startswith("Topic:") and not line.startswith("\t"):
+                parts = line.split()
+                if len(parts) >= 2:
+                    topic = parts[1] if len(parts) >= 2 else "events"
+                break
+
+    parsed["topic"] = topic
+    parsed["group"] = "analytics"
+    return parsed
 
 
 async def redis_internals(backend, session_id: str) -> dict:

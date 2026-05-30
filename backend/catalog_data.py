@@ -36,7 +36,7 @@ SHELVES = [
         "title": "Stream Processing",
         "sub": "Partitions, consumer groups, offset management.",
         "concepts": [
-            {"slug": "kafka-partitions", "title": "Kafka Partitions", "desc": "Consumer groups divide partitions. Parallelism = partition count ceiling.", "tier": "T1", "stack": ["kafka"], "scenario": "stream_proc", "state": "state0_baseline", "vehicle": "Analytics Pipeline", "enabled": False, "disabledMsg": "Coming soon"},
+            {"slug": "kafka-partitions", "title": "Kafka Partitions", "desc": "Consumer groups divide partitions. Parallelism = partition count ceiling.", "tier": "T1", "stack": ["kafka"], "scenario": "stream_proc", "state": "state0_baseline", "vehicle": "Analytics Pipeline", "enabled": True, "disabledMsg": ""},
             {"slug": "at-least-once-delivery", "title": "At-Least-Once Delivery", "desc": "Retries duplicate messages. Idempotency keys downstream.", "tier": "T2", "stack": ["kafka"], "scenario": "stream_proc", "state": "state2_at_least_once", "vehicle": "Analytics Pipeline", "enabled": False, "disabledMsg": "Coming soon"},
             {"slug": "offset-management", "title": "Consumer Lag", "desc": "Lag spikes during partition rebalance. Slow consumers fall behind.", "tier": "T3", "stack": ["kafka"], "scenario": "stream_proc", "state": "state3_consumer_lag", "vehicle": "Analytics Pipeline", "enabled": False, "disabledMsg": "Coming soon"},
         ],
@@ -78,14 +78,14 @@ SCENARIOS = [
     {"num": "03", "id": "fan_out", "name": "Notifications / Twitter", "vehicle": "Fan-out trade-offs and eventual consistency", "stack": ["postgres", "redis"], "states": 3, "target": "fan-out-on-write", "enabled": False, "disabledMsg": "Coming soon"},
     {"num": "04", "id": "rate_limiting", "name": "API Gateway", "vehicle": "Rate limiting — token bucket, sliding window, distributed", "stack": ["redis"], "states": 4, "target": "token-bucket", "enabled": False, "disabledMsg": "Coming soon"},
     {"num": "05", "id": "blob_store", "name": "S3-like Blob Store", "vehicle": "Storage at scale — presigned URLs, multipart, CDN", "stack": ["s3", "postgres"], "states": 4, "target": "presigned-urls", "enabled": False, "disabledMsg": "Coming soon"},
-    {"num": "06", "id": "stream_proc", "name": "Analytics Pipeline", "vehicle": "Stream processing — Kafka partitions, consumers, offsets", "stack": ["kafka", "postgres"], "states": 4, "target": "kafka-partitions", "enabled": False, "disabledMsg": "Coming soon"},
+    {"num": "06", "id": "stream_proc", "name": "Analytics Pipeline", "vehicle": "Stream processing — Kafka partitions, consumers, offsets", "stack": ["kafka", "postgres"], "states": 4, "target": "kafka-partitions", "enabled": True, "disabledMsg": ""},
     {"num": "07", "id": "search", "name": "Job Board", "vehicle": "Search — inverted index, BM25 scoring, shard routing", "stack": ["elasticsearch", "postgres"], "states": 4, "target": "inverted-index", "enabled": False, "disabledMsg": "Coming soon"},
     {"num": "08", "id": "consistency", "name": "Bank Transfer", "vehicle": "Distributed consistency — 2PC, sagas, idempotency", "stack": ["postgres"], "states": 3, "target": "two-phase-commit", "enabled": False, "disabledMsg": "Coming soon"},
 ]
 
 TECHNOLOGIES = [
     {"id": "redis", "name": "Redis", "emoji": "⚡", "color": "#dc2626", "tagline": "In-memory key-value. Caching, pub/sub, Lua atomic ops.", "facts": ["Single-threaded — one hot key saturates an entire core", "RESP protocol handles ~100k ops/sec per CPU core", "SETEX + Lua scripts for atomic check-and-decrement"], "concepts": ["cache-aside", "thundering-herd", "hot-key", "token-bucket", "sliding-window", "fan-out-on-write"], "launchSlug": "cache-aside", "scenario": "url_shortener", "enabled": True, "disabledMsg": ""},
-    {"id": "kafka", "name": "Apache Kafka", "emoji": "🌊", "color": "#2563eb", "tagline": "Distributed commit log. Partitions = parallelism ceiling.", "facts": ["Consumers per group ≤ partition count — extra consumers idle", "Consumer group rebalance triggers a lag spike every time", "Committing offsets after processing = at-least-once delivery"], "concepts": ["kafka-partitions", "at-least-once-delivery", "offset-management"], "launchSlug": "kafka-partitions", "scenario": "stream_proc", "enabled": False, "disabledMsg": "Coming soon"},
+    {"id": "kafka", "name": "Apache Kafka", "emoji": "🌊", "color": "#2563eb", "tagline": "Distributed commit log. Partitions = parallelism ceiling.", "facts": ["Consumers per group ≤ partition count — extra consumers idle", "Consumer group rebalance triggers a lag spike every time", "Committing offsets after processing = at-least-once delivery"], "concepts": ["kafka-partitions", "at-least-once-delivery", "offset-management"], "launchSlug": "kafka-partitions", "scenario": "stream_proc", "enabled": True, "disabledMsg": ""},
     {"id": "postgres", "name": "PostgreSQL", "emoji": "🐘", "color": "#0369a1", "tagline": "MVCC + B-tree indexes. Pool exhaustion shows up before CPU.", "facts": ["max_connections is hard process limit — pgBouncer sits in front", "EXPLAIN ANALYZE: seq scan vs index scan shows the bottleneck", "VACUUM required for dead tuple reclaim after heavy deletes"], "concepts": ["connection-pool-exhaustion", "two-phase-commit", "saga-pattern", "idempotency-keys"], "launchSlug": "connection-pool-exhaustion", "scenario": "url_shortener", "enabled": True, "disabledMsg": ""},
     {"id": "cassandra", "name": "Cassandra", "emoji": "💎", "color": "#7c3aed", "tagline": "LSM trees. Write path: memtable → SSTable → compaction storm.", "facts": ["Writes always land in memtable first — fast by design", "Compaction merges SSTables periodically — I/O spike is expected", "Tunable consistency: ONE / QUORUM / ALL per operation"], "concepts": ["lsm-tree", "backpressure"], "launchSlug": "lsm-tree", "scenario": "write_scaling", "enabled": False, "disabledMsg": "Coming soon"},
     {"id": "elasticsearch", "name": "Elasticsearch", "emoji": "🔍", "color": "#059669", "tagline": "Inverted index + BM25. Refresh interval = write-to-read lag.", "facts": ["Shards are immutable — plan count before indexing, you cannot split later", "Default refresh_interval=1s means 1s write-to-search latency", "BM25 scoring weights by TF-IDF across all shards"], "concepts": ["inverted-index", "relevance-scoring", "shard-routing"], "launchSlug": "inverted-index", "scenario": "search", "enabled": False, "disabledMsg": "Coming soon"},
@@ -93,3 +93,18 @@ TECHNOLOGIES = [
 ]
 
 ALL_CONCEPTS = [c for shelf in SHELVES for c in shelf["concepts"]]
+
+# ── Per-scenario Postgres database name ────────────────────────────────────────
+_SCENARIO_DB_MAP = {
+    "url_shortener": "urlshortener",
+    "stream_proc": "analytics",
+}
+
+
+def scenario_db_name(scenario: str) -> str:
+    """Return the Postgres database name for a given scenario ID."""
+    return _SCENARIO_DB_MAP.get(scenario, "postgres")
+
+
+# Datastores that have an /internals/... endpoint
+INTERNALS_SERVICES = {"postgres", "redis", "kafka"}

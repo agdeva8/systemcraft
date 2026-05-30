@@ -334,6 +334,48 @@ async def get_session(session_id: str):
     raise HTTPException(status_code=404, detail="session not found")
 
 
+@app.get("/api/session/{session_id}/manifest")
+async def get_session_manifest(session_id: str):
+    info = session_manager.get_session_info(session_id)
+    if not info:
+        raise HTTPException(status_code=404, detail="session not found")
+    scenario = info.get("scenario", "url_shortener")
+    state = info.get("state", "state0_baseline")
+
+    # Datastores from catalog
+    scenario_entry = next((s for s in SCENARIOS if s["id"] == scenario), None)
+    datastores = list(scenario_entry["stack"]) if scenario_entry else []
+
+    # Terminals: datastores + 'app'
+    terminals = list(datastores) + ["app"]
+
+    # Internals: datastores that have an /internals endpoint
+    from catalog_data import INTERNALS_SERVICES
+    internals = [ds for ds in datastores if ds in INTERNALS_SERVICES]
+
+    # Code files: glob infra/scenarios/{scenario}/app/**/*.py
+    _INFRA_ROOT = Path(__file__).parent.parent
+    app_dir = _INFRA_ROOT / "infra" / "scenarios" / scenario / "app"
+    code_files_list: list[dict] = []
+    if app_dir.exists():
+        for py_file in sorted(app_dir.rglob("*.py")):
+            rel = py_file.relative_to(app_dir)
+            content = py_file.read_text()
+            code_files_list.append({
+                "path": f"app/{rel}",
+                "hasTodo": "# TODO" in content,
+            })
+
+    return {
+        "scenario": scenario,
+        "state": state,
+        "datastores": datastores,
+        "terminals": terminals,
+        "internals": internals,
+        "code_files": code_files_list,
+    }
+
+
 @app.post("/api/session/{session_id}/state")
 async def apply_state(session_id: str, body: ApplyStateBody, x_user_tag: str = Header("")):
     if not session_manager.get_session_info(session_id):
@@ -813,10 +855,12 @@ async def terminal_ws(websocket: WebSocket, session_id: str, service: str):
                 return
             await asyncio.sleep(0.5)
 
+    scenario = info.get("scenario", "url_shortener")
+    db_name = catalog_data.scenario_db_name(scenario)
     shell_map = {
         "postgres": ["sh", "-c",
             "until pg_isready -U postgres -h 127.0.0.1 -q 2>/dev/null; do sleep 0.5; done; "
-            "psql -U postgres -d urlshortener --single-line "
+            f"psql -U postgres -d {db_name} "
             '--variable=PROMPT1="sql> " --variable=PROMPT2="sql> "'],
         "redis": ["redis-cli"],
         "kafka": ["/usr/bin/zsh"],
@@ -1027,7 +1071,6 @@ CHEATSHEETS = {
         "SELECT query, count(*), avg(total_exec_time) FROM pg_stat_statements GROUP BY query ORDER BY count DESC LIMIT 5;",
         "SELECT count(*), wait_event FROM pg_stat_activity WHERE state='active' GROUP BY wait_event;",
         "EXPLAIN ANALYZE SELECT long_url FROM urls WHERE short_code = 'abc123';",
-        "SELECT datname, numbackends, xact_commit FROM pg_stat_database WHERE datname='urlshortener';",
     ],
     "redis": [
         "INFO stats",
@@ -1052,19 +1095,30 @@ CHEATSHEETS = {
 
 @app.get("/api/session/{session_id}/cheatsheet/{service}")
 def get_cheatsheet(session_id: str, service: str):
-    return {"service": service, "commands": CHEATSHEETS.get(service, [])}
+    commands = list(CHEATSHEETS.get(service, []))
+    if service == "postgres":
+        info = session_manager.get_session_info(session_id)
+        if info:
+            scenario = info.get("scenario", "url_shortener")
+            db_name = catalog_data.scenario_db_name(scenario)
+            commands.append(
+                f"SELECT datname, numbackends, xact_commit FROM pg_stat_database WHERE datname='{db_name}';"
+            )
+    return {"service": service, "commands": commands}
 
 
 # ── Internals ──────────────────────────────────────────────────────────────────
 
 @app.get("/api/session/{session_id}/internals/postgres")
 async def internals_postgres(session_id: str):
-    if not session_manager.get_session_info(session_id):
+    info = session_manager.get_session_info(session_id)
+    if not info:
         raise HTTPException(status_code=404, detail="session not found")
     backend = session_manager.backend
     if not backend:
         raise HTTPException(status_code=503, detail="no backend loaded")
-    return await mc.postgres_internals(backend, session_id)
+    scenario = info.get("scenario", "url_shortener")
+    return await mc.postgres_internals(backend, session_id, scenario)
 
 
 @app.get("/api/session/{session_id}/internals/redis")
@@ -1076,6 +1130,15 @@ async def internals_redis(session_id: str):
         raise HTTPException(status_code=503, detail="no backend loaded")
     return await mc.redis_internals(backend, session_id)
 
+
+@app.get("/api/session/{session_id}/internals/kafka")
+async def internals_kafka(session_id: str):
+    if not session_manager.get_session_info(session_id):
+        raise HTTPException(status_code=404, detail="session not found")
+    backend = session_manager.backend
+    if not backend:
+        raise HTTPException(status_code=503, detail="no backend loaded")
+    return await mc.kafka_internals(backend, session_id)
 
 
 # ── Logs SSE stream (push-based, reads from session manager's log queue) ─────
