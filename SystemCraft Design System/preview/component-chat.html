@@ -1,0 +1,12 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8" /><link rel="stylesheet" href="../colors_and_type.css" />
+<style>body{margin:0;background:var(--bg);padding:22px 24px;display:flex;flex-direction:column;gap:14px}
+.msg{display:flex;flex-direction:column;gap:6px;max-width:90%}
+.you{align-self:flex-end;align-items:flex-end}
+.who{font-family:var(--font-mono);font-size:0.5625rem;letter-spacing:.08em;text-transform:uppercase}
+.bub{padding:11px 15px;border-radius:var(--radius-lg);font-family:var(--font-sans);font-size:0.9375rem;line-height:1.55}
+.tutor .bub{background:var(--surface);border:1px solid var(--border);color:var(--ink-2);box-shadow:var(--shadow-xs);border-top-left-radius:5px}
+.you .bub{background:var(--accent);color:var(--accent-ink);border-top-right-radius:5px;box-shadow:var(--shadow-accent)}</style></head>
+<body>
+<div class="msg tutor"><div class="who" style="color:var(--accent)">Tutor</div><div class="bub">DB shows 94 active connections but CPU sits at 31%. What does that combination tell you about where the bottleneck lives?</div></div>
+<div class="msg you"><div class="who" style="color:var(--ink-4)">You</div><div class="bub">Pool exhaustion — requests are queuing, not compute-bound.</div></div>
+</body></html>

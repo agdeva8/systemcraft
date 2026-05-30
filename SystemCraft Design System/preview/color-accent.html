@@ -1,0 +1,21 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8" /><link rel="stylesheet" href="../colors_and_type.css" />
+<style>body{margin:0;font-family:var(--font-sans)}
+.split{display:grid;grid-template-columns:1fr 1fr}
+.pane{padding:22px;display:flex;flex-direction:column;gap:14px}
+.mode{font-family:var(--font-mono);font-size:0.625rem;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-4)}
+.row{display:flex;gap:10px;align-items:center}
+.solid{width:84px;height:46px;border-radius:10px;background:var(--accent);box-shadow:var(--shadow-accent)}
+.soft{width:60px;height:46px;border-radius:10px;background:var(--accent-soft);border:1px solid var(--accent-line)}
+.meta{display:flex;flex-direction:column;gap:2px}
+.n{font-family:var(--font-mono);font-size:0.6875rem;color:var(--ink);font-weight:500}
+.h{font-family:var(--font-mono);font-size:0.5625rem;color:var(--ink-4)}</style></head>
+<body><div class="split">
+<div class="pane theme-light" style="background:var(--bg)">
+<div class="mode">Light</div>
+<div class="row"><div class="solid"></div><div class="soft"></div><div class="meta"><div class="n">indigo-600</div><div class="h">#4f46e5</div></div></div>
+</div>
+<div class="pane theme-dark" style="background:var(--bg)">
+<div class="mode">Dark</div>
+<div class="row"><div class="solid"></div><div class="soft"></div><div class="meta"><div class="n">indigo-400</div><div class="h">#837ff5</div></div></div>
+</div>
+</div></body></html>

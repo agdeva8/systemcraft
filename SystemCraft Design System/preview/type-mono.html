@@ -1,0 +1,19 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8" /><link rel="stylesheet" href="../colors_and_type.css" />
+<style>body{margin:0;background:var(--bg);padding:22px 26px;display:flex;flex-direction:column;gap:14px}
+.r{display:flex;align-items:center;gap:16px}
+.tag{font-family:var(--font-mono);font-size:0.625rem;color:var(--ink-4);width:96px;flex-shrink:0;letter-spacing:.04em}
+.metrics{display:flex;gap:22px}
+.m{display:flex;flex-direction:column;gap:3px}
+.mk{font-family:var(--font-mono);font-size:0.5625rem;color:var(--ink-3);text-transform:uppercase;letter-spacing:.08em}</style></head>
+<body>
+<div class="r"><span class="tag">label</span><span class="sc-label">live infrastructure · docker</span></div>
+<div class="r"><span class="tag">meta</span><span class="sc-meta">12 concepts · 8 scenarios · no setup</span></div>
+<div class="r"><span class="tag">metric</span>
+<div class="metrics">
+<div class="m"><span class="mk">p99</span><span class="sc-metric" style="color:var(--crit)">847ms</span></div>
+<div class="m"><span class="mk">errors</span><span class="sc-metric" style="color:var(--warn)">3.2%</span></div>
+<div class="m"><span class="mk">cache hit</span><span class="sc-metric" style="color:var(--ok)">92.3%</span></div>
+</div>
+</div>
+<div class="r"><span class="tag">code</span><span class="sc-code" style="background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:6px 10px">SETEX url:abc 3600 "https://…"</span></div>
+</body></html>

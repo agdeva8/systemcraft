@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>SystemCraft — UI Kit</title>
+<link rel="stylesheet" href="../../colors_and_type.css" />
+<style>
+  html, body, #root { height: 100%; }
+  body { margin: 0; background: var(--bg); transition: background var(--dur) var(--ease); }
+  * { box-sizing: border-box; }
+  ::selection { background: var(--accent-soft-2); }
+  /* refined scrollbars */
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: var(--border-2); border-radius: 6px; border: 2px solid var(--bg); }
+  ::-webkit-scrollbar-thumb:hover { background: var(--border-strong); }
+  ::-webkit-scrollbar-track { background: transparent; }
+  @keyframes sc-pulse { 0%{ box-shadow:0 0 0 0 currentColor; } 70%{ box-shadow:0 0 0 5px transparent; } 100%{ box-shadow:0 0 0 0 transparent; } }
+  @keyframes sc-blink { 50% { opacity: 0; } }
+  button { font-family: inherit; }
+  .sc-loop-grid { grid-template-columns: repeat(6, 1fr); }
+  @media (max-width: 760px) { .sc-loop-grid { grid-template-columns: repeat(3, 1fr) !important; } }
+  @media (max-width: 460px) { .sc-loop-grid { grid-template-columns: repeat(2, 1fr) !important; } }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script>
+  // restore persisted theme before paint
+  try { var t = localStorage.getItem('sc-theme'); if (t) document.documentElement.setAttribute('data-theme', t); } catch(e) {}
+</script>
+<script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" integrity="sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y" crossorigin="anonymous"></script>
+
+<script src="data.js"></script>
+<script type="text/babel" src="Components.jsx"></script>
+<script type="text/babel" src="Catalog.jsx"></script>
+<script type="text/babel" src="Session.jsx"></script>
+<script type="text/babel" src="Scorecard.jsx"></script>
+<script type="text/babel">
+  const { useState } = React;
+  function App() {
+    const [view, setView] = useState('catalog'); // catalog | session | scorecard
+    if (view === 'session')   return <Session onBack={() => setView('catalog')} onScorecard={() => setView('scorecard')} />;
+    if (view === 'scorecard') return <Scorecard onBack={() => setView('catalog')} onRestart={() => setView('session')} />;
+    return <Catalog onStart={() => setView('session')} />;
+  }
+  ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>

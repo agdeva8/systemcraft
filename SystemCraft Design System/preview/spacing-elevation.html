@@ -1,0 +1,22 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8" /><link rel="stylesheet" href="../colors_and_type.css" />
+<style>body{margin:0;font-family:var(--font-sans)}
+.split{display:grid;grid-template-columns:1fr 1fr}
+.pane{padding:26px 20px;display:flex;gap:18px;justify-content:center;flex-wrap:wrap}
+.sw{display:flex;flex-direction:column;gap:11px;align-items:center}
+.box{width:92px;height:50px;background:var(--surface);border:1px solid var(--border);border-radius:12px}
+.n{font-family:var(--font-mono);font-size:0.5625rem;color:var(--ink-3);text-align:center}
+.cta{width:92px;height:38px;background:var(--accent);border-radius:10px;box-shadow:var(--shadow-accent)}</style></head>
+<body><div class="split">
+<div class="pane theme-light" style="background:var(--bg)">
+<div class="sw"><div class="box" style="box-shadow:var(--shadow-sm)"></div><div class="n">shadow-sm</div></div>
+<div class="sw"><div class="box" style="box-shadow:var(--shadow-md)"></div><div class="n">shadow-md</div></div>
+<div class="sw"><div class="box" style="box-shadow:var(--shadow-lg)"></div><div class="n">shadow-lg</div></div>
+<div class="sw"><div class="cta"></div><div class="n">accent</div></div>
+</div>
+<div class="pane theme-dark" style="background:var(--bg)">
+<div class="sw"><div class="box" style="box-shadow:var(--shadow-sm)"></div><div class="n">shadow-sm</div></div>
+<div class="sw"><div class="box" style="box-shadow:var(--shadow-md)"></div><div class="n">shadow-md</div></div>
+<div class="sw"><div class="box" style="box-shadow:var(--shadow-lg)"></div><div class="n">shadow-lg</div></div>
+<div class="sw"><div class="cta"></div><div class="n">accent</div></div>
+</div>
+</div></body></html>

@@ -1,0 +1,89 @@
+@import url('https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
+@import './design-tokens.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html, body, #root {
+    height: 100%;
+  }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    overflow-x: hidden;
+    font-family: var(--font-sans);
+  }
+  #root {
+    display: flex;
+    flex-direction: column;
+  }
+
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border-2); border-radius: 3px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--border-strong); }
+}
+
+@keyframes dashflow {
+  to { stroke-dashoffset: -20; }
+}
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+@keyframes flashCell {
+  0% { background: transparent; }
+  25% { background: var(--flash-bg); }
+  100% { background: transparent; }
+}
+@keyframes bdp {
+  0% { opacity: 0.3; }
+  50% { opacity: 1; }
+  100% { opacity: 0.3; }
+}
+@keyframes sc-pulse {
+  0% { box-shadow: 0 0 0 0 currentColor; }
+  70% { box-shadow: 0 0 0 5px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+@keyframes sc-blink {
+  50% { opacity: 0; }
+}
+
+/* react-flow controls theme — driven by design tokens */
+.react-flow__controls {
+  --xy-controls-button-background-color: var(--surface);
+  --xy-controls-button-background-color-hover: var(--surface-2);
+  --xy-controls-button-color: var(--ink-3);
+  --xy-controls-button-color-hover: var(--ink);
+  --xy-controls-button-border-color: var(--border);
+
+  display: flex;
+  flex-direction: column;
+  width: fit-content;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+.react-flow__controls-button {
+  width: 28px;
+  height: 28px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  color: var(--ink-3);
+  padding: 0;
+}
+.react-flow__controls-button:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+.react-flow__controls-button svg {
+  fill: currentColor;
+  width: 12px;
+  height: 12px;
+}
+.react-flow__controls-button:last-child { border-bottom: none; }

@@ -1,0 +1,11 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8" /><link rel="stylesheet" href="../colors_and_type.css" />
+<style>body{margin:0;background:var(--bg);padding:22px 26px}
+.lede{font-family:var(--font-sans);max-width:640px}
+h3{font-weight:600;font-size:1.1rem;color:var(--ink);margin:0 0 8px;letter-spacing:-0.02em}
+p{font-size:0.9375rem;line-height:1.65;color:var(--ink-2);margin:0}
+.sm{font-size:0.8125rem;color:var(--ink-3);margin-top:10px;line-height:1.6}</style></head>
+<body><div class="lede">
+<h3>You diagnosed thundering herd.</h3>
+<p>500 requests slammed Postgres the instant the cache expired. The fix: stagger your TTLs and let one request rebuild while the rest serve stale.</p>
+<p class="sm">Cache-Aside Pattern · resolved at 02:14 · p99 recovered to 41ms</p>
+</div></body></html>

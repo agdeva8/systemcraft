@@ -1,0 +1,29 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8" /><link rel="stylesheet" href="../colors_and_type.css" />
+<style>body{margin:0;font-family:var(--font-sans)}
+.split{display:grid;grid-template-columns:1fr 1fr}
+.pane{padding:20px}
+.mode{font-family:var(--font-mono);font-size:0.625rem;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-4);margin-bottom:12px}
+.row{display:flex;gap:8px}
+.sw{flex:1;display:flex;flex-direction:column;gap:6px}
+.chip{height:44px;border-radius:8px;border:1px solid var(--border)}
+.n{font-family:var(--font-mono);font-size:0.5625rem;color:var(--ink-3)}</style></head>
+<body><div class="split">
+<div class="pane theme-light" style="background:var(--bg)">
+<div class="mode">Light surfaces</div>
+<div class="row">
+<div class="sw"><div class="chip" style="background:var(--bg)"></div><div class="n">bg</div></div>
+<div class="sw"><div class="chip" style="background:var(--surface)"></div><div class="n">surface</div></div>
+<div class="sw"><div class="chip" style="background:var(--surface-2)"></div><div class="n">surface-2</div></div>
+<div class="sw"><div class="chip" style="background:var(--surface-3)"></div><div class="n">surface-3</div></div>
+</div>
+</div>
+<div class="pane theme-dark" style="background:var(--bg)">
+<div class="mode">Dark surfaces</div>
+<div class="row">
+<div class="sw"><div class="chip" style="background:var(--bg)"></div><div class="n">bg</div></div>
+<div class="sw"><div class="chip" style="background:var(--surface)"></div><div class="n">surface</div></div>
+<div class="sw"><div class="chip" style="background:var(--surface-2)"></div><div class="n">surface-2</div></div>
+<div class="sw"><div class="chip" style="background:var(--surface-3)"></div><div class="n">surface-3</div></div>
+</div>
+</div>
+</div></body></html>

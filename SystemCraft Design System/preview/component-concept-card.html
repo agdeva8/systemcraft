@@ -1,0 +1,28 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8" /><link rel="stylesheet" href="../colors_and_type.css" />
+<style>body{margin:0;font-family:var(--font-sans)}
+.split{display:grid;grid-template-columns:1fr 1fr}
+.pane{padding:22px;display:flex;align-items:flex-start;gap:18px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);box-shadow:var(--shadow-sm);padding:16px;width:222px;display:flex;flex-direction:column;gap:9px}
+.top{display:flex;justify-content:space-between;align-items:center}
+.arrow{font-family:var(--font-mono);font-size:0.75rem;color:var(--ink-4)}
+.title{font-family:var(--font-sans);font-weight:600;font-size:0.9375rem;color:var(--ink);letter-spacing:-0.01em}
+.desc{font-family:var(--font-sans);font-size:0.8125rem;color:var(--ink-3);line-height:1.5}
+.tags{display:flex;gap:6px;padding-top:9px;border-top:1px solid var(--border)}</style></head>
+<body><div class="split">
+<div class="pane theme-light" style="background:var(--bg)">
+<div class="card">
+<div class="top"><span class="sc-badge sc-badge--t1">T1</span><span class="arrow">→</span></div>
+<div class="title">Cache-Aside Pattern</div>
+<div class="desc">App misses cache → reads DB → writes back. The default read pattern.</div>
+<div class="tags"><span class="sc-tag" data-tech="redis">redis</span><span class="sc-tag" data-tech="postgres">postgres</span></div>
+</div>
+</div>
+<div class="pane theme-dark" style="background:var(--bg)">
+<div class="card">
+<div class="top"><span class="sc-badge sc-badge--t3">T3</span><span class="arrow">→</span></div>
+<div class="title">Thundering Herd</div>
+<div class="desc">Cache expires, 500 requests slam the DB at the same instant.</div>
+<div class="tags"><span class="sc-tag" data-tech="redis">redis</span><span class="sc-tag" data-tech="kafka">kafka</span></div>
+</div>
+</div>
+</div></body></html>
