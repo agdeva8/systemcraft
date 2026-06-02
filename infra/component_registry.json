@@ -11,10 +11,20 @@
     "image": "sc/redis:latest",
     "memory_mb": 256,
     "nano_cpus": 200000000,
+    "advances_to": "state1_cache",
     "app_env_key": "REDIS_URL",
     "app_env_template": "redis://{redis_hostname}:6379",
     "opens_file": "app/backends/redis_cache.py",
     "health_check": "redis-cli ping"
+  },
+  "kafka": {
+    "image": "sc/stream_proc-base:latest",
+    "memory_mb": 0,
+    "nano_cpus": 0,
+    "advances_to": "state1_kafka",
+    "health_check": "python3 -c \"import socket; s=socket.socket(); s.settimeout(2); s.connect(('localhost',9092)); s.close()\"",
+    "health_check_timeout": 120,
+    "health_check_interval": 2.0
   },
   "app": {
     "image": "sc/url-shortener-app:latest",
