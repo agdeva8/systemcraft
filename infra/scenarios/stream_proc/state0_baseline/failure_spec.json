@@ -1,0 +1,29 @@
+{
+  "state": "state0_baseline",
+  "description": "Sync writes to Postgres — no Kafka. Small DB pool (5) exhausts under concurrent ingest → connection queueing, high latency, errors.",
+  "components": {
+    "running": ["postgres", "app"],
+    "addable": ["kafka"],
+    "required_to_advance": ["kafka"]
+  },
+  "machine_config": {
+    "app": {
+      "image": "sc/stream_proc-state0_baseline:latest",
+      "memory_mb": 2048,
+      "nano_cpus": 1500000000,
+      "environment": {
+        "INGEST_MODE": "sync",
+        "ENABLE_KAFKA": "false",
+        "DATABASE_URL": "postgresql://postgres@localhost:5432/analytics",
+        "DB_POOL_SIZE": "5",
+        "PG_MAX_CONNECTIONS": "20"
+      }
+    }
+  },
+  "failure_thresholds": {
+    "db_connections_waiting_gt": 0,
+    "latency_p99_ms_gt": 500,
+    "error_rate_pct_gt": 2
+  },
+  "note": "DB connection pool is the bottleneck — 5 connections exhaust quickly under concurrent sync writes. Postgres CPU is not the limiter."
+}

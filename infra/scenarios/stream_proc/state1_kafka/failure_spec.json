@@ -1,0 +1,32 @@
+{
+  "state": "state1_kafka",
+  "description": "Kafka added — async produce+consume decouples writes. 6 partitions, 6 consumers batch-write, lag drains to ~0.",
+  "components": {
+    "running": ["kafka", "postgres", "app"],
+    "addable": [],
+    "required_to_advance": []
+  },
+  "machine_config": {
+    "app": {
+      "image": "sc/stream_proc-state1_kafka:latest",
+      "memory_mb": 2048,
+      "nano_cpus": 1500000000,
+      "environment": {
+        "INGEST_MODE": "async",
+        "ENABLE_KAFKA": "true",
+        "DATABASE_URL": "postgresql://postgres@localhost:5432/analytics",
+        "KAFKA_BOOTSTRAP": "localhost:9092",
+        "KAFKA_PARTITIONS": "6",
+        "KAFKA_CONSUMERS": "6",
+        "DB_POOL_SIZE": "20",
+        "PG_MAX_CONNECTIONS": "100"
+      }
+    }
+  },
+  "failure_thresholds": {
+    "latency_p99_ms_lt": 50,
+    "error_rate_pct_eq": 0,
+    "kafka_consumer_lag_lt": 100
+  },
+  "note": "Kafka decouples writes — ingest returns immediately (p99<50ms), consumers batch-write 200 msgs/txn, lag drains to ~0 in steady state."
+}

@@ -1,0 +1,4 @@
+CREATE TABLE IF NOT EXISTS event_counts (
+    event_type TEXT PRIMARY KEY,
+    cnt BIGINT NOT NULL DEFAULT 0
+);
