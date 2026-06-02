@@ -141,6 +141,40 @@ def _ensure_topic():
 
 
 # ---------------------------------------------------------------------------
+# Background lag refresher — avoids blocking /health + /metrics on Kafka probes
+# ---------------------------------------------------------------------------
+
+_lag_cache = {
+    "sum_lag": 0,
+    "partition_count": 0,
+    "consumer_count": 0,
+    "partitions": [],
+    "available": False,
+    "error": None,
+}
+_lag_cache_lock = threading.Lock()
+_lag_refresh_stop = threading.Event()
+_lag_refresh_thread = None
+
+
+def _lag_refresh_loop():
+    """Background daemon thread: poll consumer-group lag every ~2 s.
+    Swallows all exceptions so a warming / unreachable broker never kills
+    the thread.  Updates the module-global _lag_cache under a lock for
+    lock-free reads from /health and /metrics."""
+    while not _lag_refresh_stop.is_set():
+        _lag_refresh_stop.wait(2.0)
+        if _lag_refresh_stop.is_set():
+            break
+        try:
+            lag_info = get_consumer_group_lag()
+            with _lag_cache_lock:
+                _lag_cache.update(lag_info)
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------------------
 # Producer
 # ---------------------------------------------------------------------------
 
@@ -219,6 +253,12 @@ async def lifespan(app: FastAPI):
     kafka_init_task = None
     if INGEST_MODE == "async":
         kafka_init_task = asyncio.create_task(_kafka_init())
+        # Start background lag refresher — self-tolerates broker-not-ready
+        _lag_refresh_stop.clear()
+        _lag_refresh_thread = threading.Thread(
+            target=_lag_refresh_loop, daemon=True, name="lag-refresh"
+        )
+        _lag_refresh_thread.start()
     log.info("=== Ready to serve ===")
     yield
     log.info("Shutting down — stopping consumers, flushing producer, closing pool")
@@ -227,7 +267,8 @@ async def lifespan(app: FastAPI):
             kafka_init_task.cancel()
         import consumer
         consumer.stop_consumers()
-        # Stop background flush thread and do a final flush
+        # Stop background threads and do a final flush
+        _lag_refresh_stop.set()
         _producer_flush_stop.set()
         if _producer:
             _producer.flush(timeout=5)
@@ -398,10 +439,11 @@ def health():
     pool_stats = db.get_pool_stats()
 
     if INGEST_MODE == "async":
-        lag_info = get_consumer_group_lag()
-        partitions = lag_info["partition_count"]
-        consumers = lag_info["consumer_count"]
-        lag = lag_info["sum_lag"]
+        # Read from the background-refreshed cache — never blocks on Kafka
+        with _lag_cache_lock:
+            partitions = _lag_cache.get("partition_count", 0)
+            consumers = _lag_cache.get("consumer_count", 0)
+            lag = _lag_cache.get("sum_lag", 0)
     else:
         partitions = 0
         consumers = 0
@@ -422,11 +464,12 @@ def health():
 @app.get("/metrics", response_class=PlainTextResponse)
 async def metrics_endpoint():
     # ── Kafka-specific fields (for async mode) ──────────────────────────
+    # Read from the background-refreshed cache — never blocks on Kafka
     if INGEST_MODE == "async":
-        lag_info = get_consumer_group_lag()
-        lag = lag_info["sum_lag"]
-        partition_count = lag_info["partition_count"]
-        consumer_count = lag_info["consumer_count"]
+        with _lag_cache_lock:
+            lag = _lag_cache.get("sum_lag", 0)
+            partition_count = _lag_cache.get("partition_count", 0)
+            consumer_count = _lag_cache.get("consumer_count", 0)
     else:
         lag = 0
         partition_count = 0
