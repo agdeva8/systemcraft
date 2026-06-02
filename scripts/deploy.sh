@@ -3,7 +3,7 @@ set -euo pipefail
 
 # ──────────────────────────────────────────────
 # SystemCraft Deploy Script
-# Usage: ./deploy.sh frontend | backend | images | all
+# Usage: ./deploy.sh frontend | backend | images | stream-proc-images | all
 # ──────────────────────────────────────────────
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
@@ -19,9 +19,9 @@ info() { echo -e "${CYAN}══>${NC} $*"; }
 ok()   { echo -e "${GREEN}✓${NC} $*"; }
 
 target="${1:-}"
-[[ -z "$target" ]] && die "Usage: $0 {frontend|backend|images|all}"
-[[ "$target" != "frontend" && "$target" != "backend" && "$target" != "images" && "$target" != "all" ]] \
-  && die "Invalid target '$target'. Choose from: frontend, backend, images, all"
+[[ -z "$target" ]] && die "Usage: $0 {frontend|backend|images|stream-proc-images|all}"
+[[ "$target" != "frontend" && "$target" != "backend" && "$target" != "images" && "$target" != "stream-proc-images" && "$target" != "all" ]] \
+  && die "Invalid target '$target'. Choose from: frontend, backend, images, stream-proc-images, all"
 
 LOGFILE="/tmp/sc_deploy_${target}.log"
 
@@ -111,6 +111,50 @@ deploy_images() {
   fi
 }
 
+# ── stream_proc image push (tag existing local images, no rebuild) ──
+deploy_stream_proc_images() {
+  info "Pushing stream_proc images to Fly registry..."
+  cd "$PROJECT_ROOT"
+
+  if ! log_and_run "flyctl auth docker" flyctl auth docker; then
+    die "Docker auth failed"
+  fi
+
+  local REGISTRY="registry.fly.io/systemcraft-api"
+
+  # Validate local images exist and are linux/amd64
+  local sp_images=(
+    "sc/stream_proc-state0_baseline:latest:stream_proc-state0_baseline-latest"
+    "sc/stream_proc-state1_kafka:latest:stream_proc-state1_kafka-latest"
+  )
+
+  for entry in "${sp_images[@]}"; do
+    local local_tag remote_suffix arch
+    IFS=":" read -r local_tag _ _ remote_suffix <<< "$entry"
+    local remote_tag="${REGISTRY}:${remote_suffix}"
+    arch="$(docker image inspect "$local_tag" --format '{{.Architecture}}' 2>/dev/null)" || true
+    if [[ "$arch" != "amd64" ]]; then
+      die "$local_tag missing or not amd64 (got: ${arch:-NOT FOUND}) — rebuild via scripts/build-images.sh first"
+    fi
+    log_and_run "tag $local_tag" docker tag "$local_tag" "$remote_tag"
+    log_and_run "push $remote_tag" docker push "$remote_tag"
+  done
+
+  # Remote verification
+  for entry in "${sp_images[@]}"; do
+    local local_tag remote_suffix
+    IFS=":" read -r local_tag _ _ remote_suffix <<< "$entry"
+    local remote_tag="${REGISTRY}:${remote_suffix}"
+    if docker buildx imagetools inspect "$remote_tag" >/dev/null 2>&1; then
+      ok "Verified remote: $remote_tag"
+    else
+      echo -e "${RED}⚠ Remote verification failed: $remote_tag${NC}"
+    fi
+  done
+
+  ok "Stream_proc images pushed"
+}
+
 # ── main ─────────────────────────────────────
 
 : > "$LOGFILE"
@@ -125,6 +169,9 @@ case "$target" in
     ;;
   images)
     deploy_images
+    ;;
+  stream-proc-images)
+    deploy_stream_proc_images
     ;;
   all)
     deploy_backend
