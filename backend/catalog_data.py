@@ -73,14 +73,24 @@ SHELVES = [
 ]
 
 SCENARIOS = [
-    {"num": "01", "id": "url_shortener", "name": "URL Shortener", "vehicle": "Read-heavy caching patterns under viral traffic", "stack": ["postgres", "redis"], "states": 4, "target": "cache-aside", "enabled": True, "disabledMsg": ""},
-    {"num": "02", "id": "write_scaling", "name": "Pastebin / File Upload", "vehicle": "Write-heavy scaling — async queues, LSM trees, backpressure", "stack": ["postgres", "redis", "cassandra"], "states": 4, "target": "async-queues", "enabled": False, "disabledMsg": "Coming soon"},
-    {"num": "03", "id": "fan_out", "name": "Notifications / Twitter", "vehicle": "Fan-out trade-offs and eventual consistency", "stack": ["postgres", "redis"], "states": 3, "target": "fan-out-on-write", "enabled": False, "disabledMsg": "Coming soon"},
-    {"num": "04", "id": "rate_limiting", "name": "API Gateway", "vehicle": "Rate limiting — token bucket, sliding window, distributed", "stack": ["redis"], "states": 4, "target": "token-bucket", "enabled": False, "disabledMsg": "Coming soon"},
-    {"num": "05", "id": "blob_store", "name": "S3-like Blob Store", "vehicle": "Storage at scale — presigned URLs, multipart, CDN", "stack": ["s3", "postgres"], "states": 4, "target": "presigned-urls", "enabled": False, "disabledMsg": "Coming soon"},
-    {"num": "06", "id": "stream_proc", "name": "Analytics Pipeline", "vehicle": "Stream processing — Kafka partitions, consumers, offsets", "stack": ["kafka", "postgres"], "states": 4, "target": "kafka-partitions", "enabled": True, "disabledMsg": ""},
-    {"num": "07", "id": "search", "name": "Job Board", "vehicle": "Search — inverted index, BM25 scoring, shard routing", "stack": ["elasticsearch", "postgres"], "states": 4, "target": "inverted-index", "enabled": False, "disabledMsg": "Coming soon"},
-    {"num": "08", "id": "consistency", "name": "Bank Transfer", "vehicle": "Distributed consistency — 2PC, sagas, idempotency", "stack": ["postgres"], "states": 3, "target": "two-phase-commit", "enabled": False, "disabledMsg": "Coming soon"},
+    {"num": "01", "id": "url_shortener", "name": "URL Shortener", "vehicle": "Read-heavy caching patterns under viral traffic", "stack": ["postgres", "redis"], "states": 4, "target": "cache-aside", "enabled": True, "disabledMsg": "",
+     "blurb": "You run a URL shortener like bit.ly. Every visit to a short link hits your API, which looks up the long URL in Postgres and issues a 302 redirect. Under load, repeated lookups for popular links saturate Postgres connections and latency spikes. Add a Redis cache so hot links are served from memory instead of hitting the database every time.",
+     "sample_event": {"method":"GET","path":"/r/abc123","resolves_to":"https://example.com/very/long/url","response":"302 Redirect"}},
+    {"num": "02", "id": "write_scaling", "name": "Pastebin / File Upload", "vehicle": "Write-heavy scaling — async queues, LSM trees, backpressure", "stack": ["postgres", "redis", "cassandra"], "states": 4, "target": "async-queues", "enabled": False, "disabledMsg": "Coming soon",
+     "blurb": "Diagnose the failure this system hits under load, then add the missing component to fix it.", "sample_event": {}},
+    {"num": "03", "id": "fan_out", "name": "Notifications / Twitter", "vehicle": "Fan-out trade-offs and eventual consistency", "stack": ["postgres", "redis"], "states": 3, "target": "fan-out-on-write", "enabled": False, "disabledMsg": "Coming soon",
+     "blurb": "Diagnose the failure this system hits under load, then add the missing component to fix it.", "sample_event": {}},
+    {"num": "04", "id": "rate_limiting", "name": "API Gateway", "vehicle": "Rate limiting — token bucket, sliding window, distributed", "stack": ["redis"], "states": 4, "target": "token-bucket", "enabled": False, "disabledMsg": "Coming soon",
+     "blurb": "Diagnose the failure this system hits under load, then add the missing component to fix it.", "sample_event": {}},
+    {"num": "05", "id": "blob_store", "name": "S3-like Blob Store", "vehicle": "Storage at scale — presigned URLs, multipart, CDN", "stack": ["s3", "postgres"], "states": 4, "target": "presigned-urls", "enabled": False, "disabledMsg": "Coming soon",
+     "blurb": "Diagnose the failure this system hits under load, then add the missing component to fix it.", "sample_event": {}},
+    {"num": "06", "id": "stream_proc", "name": "Analytics Pipeline", "vehicle": "Stream processing — Kafka partitions, consumers, offsets", "stack": ["kafka", "postgres"], "states": 4, "target": "kafka-partitions", "enabled": True, "disabledMsg": "",
+     "blurb": "You run the analytics pipeline for an e-commerce site. Every visitor action — page views, product views, clicks — fires an event your service must count into Postgres. During a sale, thousands of events/sec pour in. Your endpoint writes each event synchronously, holding a DB connection per write, so the pool (size 5) exhausts and ingest stalls. Add Kafka to absorb the firehose: the app produces events to Kafka and returns instantly, while a consumer drains them into Postgres in batches.",
+     "sample_event": {"event_type":"page_view","user_id":"visitor_0038","product_id":"item_0017","page":"/account","category":"clothing","ts":"2024-06-15T09:02:40Z"}},
+    {"num": "07", "id": "search", "name": "Job Board", "vehicle": "Search — inverted index, BM25 scoring, shard routing", "stack": ["elasticsearch", "postgres"], "states": 4, "target": "inverted-index", "enabled": False, "disabledMsg": "Coming soon",
+     "blurb": "Diagnose the failure this system hits under load, then add the missing component to fix it.", "sample_event": {}},
+    {"num": "08", "id": "consistency", "name": "Bank Transfer", "vehicle": "Distributed consistency — 2PC, sagas, idempotency", "stack": ["postgres"], "states": 3, "target": "two-phase-commit", "enabled": False, "disabledMsg": "Coming soon",
+     "blurb": "Diagnose the failure this system hits under load, then add the missing component to fix it.", "sample_event": {}},
 ]
 
 TECHNOLOGIES = [
@@ -92,7 +102,16 @@ TECHNOLOGIES = [
     {"id": "s3", "name": "S3 / Object Store", "emoji": "🪣", "color": "#d97706", "tagline": "Get blobs off your app server. Presigned URLs + multipart.", "facts": ["Presigned URL = time-limited auth token for direct client upload", "Multipart parts must be ≥5MB each, parallelizable across threads", "Block direct S3 access — route everything through signed URLs"], "concepts": ["presigned-urls", "multipart-upload"], "launchSlug": "presigned-urls", "scenario": "blob_store", "enabled": False, "disabledMsg": "Coming soon"},
 ]
 
-ALL_CONCEPTS = [c for shelf in SHELVES for c in shelf["concepts"]]
+# Build flat concept list with scenario metadata injected
+_SCENARIO_LOOKUP = {s["id"]: s for s in SCENARIOS}
+ALL_CONCEPTS = []
+for shelf in SHELVES:
+    for c in shelf["concepts"]:
+        scenario = _SCENARIO_LOOKUP.get(c["scenario"])
+        if scenario:
+            c["blurb"] = scenario.get("blurb", "")
+            c["sample_event"] = scenario.get("sample_event", {})
+        ALL_CONCEPTS.append(c)
 
 # ── Per-scenario Postgres database name ────────────────────────────────────────
 _SCENARIO_DB_MAP = {
@@ -108,3 +127,47 @@ def scenario_db_name(scenario: str) -> str:
 
 # Datastores that have an /internals/... endpoint
 INTERNALS_SERVICES = {"postgres", "redis", "kafka"}
+
+
+# ── Per-scenario topology (source of truth for diagram) ───────────────────────
+
+# ── Component roles for generic diagram layout ──────────────────────────────
+# Roles: "app" (application), "store" (primary database / persistence),
+#        "cache" (side-branch cache), "queue" (inline message queue between app and store)
+COMPONENT_ROLES = {
+    "app":            "app",
+    "postgres":       "store",
+    "redis":          "cache",
+    "kafka":          "queue",
+    "cassandra":      "store",
+    "elasticsearch":  "store",
+    "s3":             "store",
+}
+
+
+SCENARIO_TOPOLOGY = {
+    "url_shortener": {
+        "state0_baseline": {"base": ["app", "postgres"],
+                            "addable": [{"id": "redis", "name": "Redis", "port": ":6379", "addsState": "state1_cache", "fixLabel": "Add Redis cache", "role": "cache"}]},
+        "state1_cache":   {"base": ["app", "postgres", "redis"], "addable": []},
+        "state2_thundering_herd": {"base": ["app", "postgres", "redis"], "addable": []},
+        "state3_hotkey":  {"base": ["app", "postgres", "redis"], "addable": []},
+    },
+    "stream_proc": {
+        "state0_baseline": {"base": ["app", "postgres"],
+                            "addable": [{"id": "kafka", "name": "Kafka", "port": ":9092", "addsState": "state1_kafka", "fixLabel": "Add Kafka — decouple writes", "role": "queue"}]},
+        "state1_kafka":   {"base": ["app", "postgres", "kafka"], "addable": []},
+    },
+}
+
+
+def get_topology(scenario, state):
+    sc = SCENARIO_TOPOLOGY.get(scenario, {})
+    topo = sc.get(state, {"base": ["app", "postgres"], "addable": []})
+    # Every topology dict gets the full component roles map injected
+    topo["roles"] = dict(COMPONENT_ROLES)
+    # Ensure each addable entry carries its role (backfill from COMPONENT_ROLES if missing)
+    for a in topo.get("addable", []):
+        if "role" not in a:
+            a["role"] = COMPONENT_ROLES.get(a["id"], "store")
+    return topo

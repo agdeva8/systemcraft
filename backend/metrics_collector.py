@@ -191,6 +191,32 @@ async def collect(backend, session_id: str, app_port: Optional[int] = None, app_
     if raw_pool_used is not None:
         db_pool_used = int(raw_pool_used)
 
+    messages_produced = None
+    messages_consumed = None
+    produce_rate = None
+    consume_rate = None
+    raw_produced = m.get("messages_produced_total")
+    raw_consumed = m.get("messages_consumed_total")
+    raw_produce_rate = m.get("produce_rate_per_sec")
+    raw_consume_rate = m.get("consume_rate_per_sec")
+    if raw_produced is not None:
+        messages_produced = int(raw_produced)
+    if raw_consumed is not None:
+        messages_consumed = int(raw_consumed)
+    if raw_produce_rate is not None:
+        produce_rate = raw_produce_rate
+    if raw_consume_rate is not None:
+        consume_rate = raw_consume_rate
+
+    kafka_consumer_lag = None
+    kafka_consumer_count = None
+    raw_kafka_lag = m.get("kafka_consumer_lag")
+    raw_kafka_count = m.get("kafka_consumer_count")
+    if raw_kafka_lag is not None:
+        kafka_consumer_lag = int(raw_kafka_lag)
+    if raw_kafka_count is not None:
+        kafka_consumer_count = int(raw_kafka_count)
+
     hit_ratio_raw = m.get("cache_hit_ratio")
     redis_hit_ratio = round(hit_ratio_raw * 100, 1) if hit_ratio_raw is not None else None
     redis_mem = m.get("redis_memory_used_mb")
@@ -228,6 +254,12 @@ async def collect(backend, session_id: str, app_port: Optional[int] = None, app_
         "db_pool_used": db_pool_used,
         "redis_hit_ratio": redis_hit_ratio,
         "redis_memory_mb": redis_memory_mb,
+        "messages_produced": messages_produced,
+        "messages_consumed": messages_consumed,
+        "produce_rate": produce_rate,
+        "consume_rate": consume_rate,
+        "kafka_consumer_lag": kafka_consumer_lag,
+        "kafka_consumer_count": kafka_consumer_count,
         "app_cpu": app_cpu,
         "rps": rps,
     }

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from catalog_data import INTERNALS_SERVICES, SCENARIOS, scenario_db_name
+from catalog_data import INTERNALS_SERVICES, SCENARIOS, get_topology, scenario_db_name
 
 
 # ── scenario_db_name ───────────────────────────────────────────────────────────
@@ -60,6 +60,7 @@ def _build_manifest(scenario: str, state: str = "state0_baseline") -> dict:
         "terminals": terminals,
         "internals": internals,
         "code_files": code_files_list,
+        "topology": get_topology(scenario, state),
     }
 
 
@@ -112,3 +113,71 @@ def test_manifest_scenario_and_state_present():
     manifest = _build_manifest("stream_proc", "state1_partitioned")
     assert manifest["scenario"] == "stream_proc"
     assert manifest["state"] == "state1_partitioned"
+
+
+# ── topology in manifest ─────────────────────────────────────────────────────
+
+
+def test_manifest_has_topology_field():
+    """Manifest includes a 'topology' dict with 'base' and 'addable' keys."""
+    manifest = _build_manifest("url_shortener", "state0_baseline")
+    assert "topology" in manifest
+    assert isinstance(manifest["topology"], dict)
+    assert "base" in manifest["topology"]
+    assert "addable" in manifest["topology"]
+
+
+def test_manifest_topology_stream_proc_base():
+    """stream_proc state0_baseline topology.base is ['app','postgres']."""
+    manifest = _build_manifest("stream_proc", "state0_baseline")
+    assert manifest["topology"]["base"] == ["app", "postgres"]
+
+
+def test_manifest_topology_stream_proc_addable_has_kafka():
+    """stream_proc state0_baseline addable contains kafka with addsState state1_kafka."""
+    manifest = _build_manifest("stream_proc", "state0_baseline")
+    kafka_entries = [a for a in manifest["topology"]["addable"] if a["id"] == "kafka"]
+    assert len(kafka_entries) == 1
+    assert kafka_entries[0]["addsState"] == "state1_kafka"
+    assert kafka_entries[0]["name"] == "Kafka"
+    assert kafka_entries[0]["port"] == ":9092"
+
+
+def test_manifest_topology_stream_proc_state1_kafka_no_addable():
+    """stream_proc state1_kafka has no addable components."""
+    manifest = _build_manifest("stream_proc", "state1_kafka")
+    assert manifest["topology"]["addable"] == []
+
+
+def test_manifest_topology_url_shortener_addable_redis():
+    """url_shortener state0_baseline addable contains redis with addsState state1_cache."""
+    manifest = _build_manifest("url_shortener", "state0_baseline")
+    redis_entries = [a for a in manifest["topology"]["addable"] if a["id"] == "redis"]
+    assert len(redis_entries) == 1
+    assert redis_entries[0]["addsState"] == "state1_cache"
+
+
+# ── get_topology unit-level ──────────────────────────────────────────────────
+
+
+def test_get_topology_stream_proc_state0_baseline():
+    """Directly test get_topology for stream_proc state0_baseline."""
+    t = get_topology("stream_proc", "state0_baseline")
+    assert "base" in t
+    assert "addable" in t
+    assert t["base"] == ["app", "postgres"]
+    assert any(a["id"] == "kafka" and a["addsState"] == "state1_kafka" for a in t["addable"])
+
+
+def test_get_topology_unknown_scenario_defaults():
+    """Unknown scenario returns default topology."""
+    t = get_topology("nonexistent", "state0_baseline")
+    assert t["base"] == ["app", "postgres"]
+    assert t["addable"] == []
+
+
+def test_get_topology_unknown_state_defaults():
+    """Unknown state returns default topology."""
+    t = get_topology("url_shortener", "nonexistent_state")
+    assert t["base"] == ["app", "postgres"]
+    assert t["addable"] == []

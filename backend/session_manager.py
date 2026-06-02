@@ -262,11 +262,9 @@ class SessionManager:
         if base_missing:
             logger.info("Building base image: %s", base_tag)
             try:
-                build_env = os.environ.copy()
-                build_env["DOCKER_BUILDKIT"] = "0"
                 subprocess.run(
                     ["docker", "build", "-t", base_tag, "-f", str(base_dockerfile), str(_INFRA_ROOT.parent)],
-                    check=True, capture_output=True, text=True, env=build_env, timeout=120,
+                    check=True, capture_output=True, text=True, timeout=120,
                 )
                 logger.info("Built base image: %s", base_tag)
             except subprocess.CalledProcessError as e:
@@ -289,11 +287,9 @@ class SessionManager:
         if state_missing:
             logger.info("Building state image: %s", state_tag)
             try:
-                build_env = os.environ.copy()
-                build_env["DOCKER_BUILDKIT"] = "0"
                 subprocess.run(
                     ["docker", "build", "-t", state_tag, "-f", str(state_dockerfile), str(_INFRA_ROOT.parent)],
-                    check=True, capture_output=True, text=True, env=build_env, timeout=120,
+                    check=True, capture_output=True, text=True, timeout=120,
                 )
                 logger.info("Built state image: %s", state_tag)
             except subprocess.CalledProcessError as e:
@@ -553,11 +549,33 @@ class SessionManager:
             await self._backend.inject_env(session_id, 'app', {env_key: env_value})
             logger.info('Injected %s=%s into app for session %s', env_key, env_value, session_id[:8])
 
+        # Advance session state if the component registry specifies a target state
+        advances_to = reg.get('advances_to', '')
+        if advances_to and advances_to != info['state']:
+            old_state = info['state']
+            info['state'] = advances_to
+            # Reload running/addable/required lists from the new state's spec
+            # so the manifest reflects the advanced topology without any teardown
+            try:
+                new_spec = _load_json(self._spec_path(info['scenario'], advances_to))
+                info['running_components'] = list(new_spec['components']['running'])
+                info['addable_components'] = new_spec['components'].get('addable', [])
+                info['required_to_advance'] = new_spec['components'].get('required_to_advance', [])
+            except Exception:
+                pass
+            logger.info('Session %s state advanced %s → %s after adding %s',
+                        session_id[:8], old_state, advances_to, component)
+
         opens_file = reg.get('opens_file', '')
         return {'component': component, 'status': 'running', 'opens_file': opens_file}
 
     async def remove_component(self, session_id: str, component: str) -> None:
-        """Stop and remove a single component."""
+        """Stop and remove a single component.
+
+        Symmetric to add_component — if the component's addition advanced the
+        session state, revert the state back and reload running/addable from
+        the pre-add state spec so the manifest + diagram reflect the reversion.
+        """
         info = self._sessions.get(session_id)
         if not info:
             raise ValueError(f"Session {session_id} not found")
@@ -567,13 +585,50 @@ class SessionManager:
         await self._backend.remove_component(session_id, component)
         info["running_components"] = [c for c in info["running_components"] if c != component]
 
-        # Make component re-addable if it was originally addable in the spec
-        spec = _load_json(self._spec_path(info["scenario"], info["state"]))
-        originally_addable = spec["components"].get("addable", [])
-        if component in originally_addable and component not in info["addable_components"]:
-            info["addable_components"].append(component)
-
         reg = self._registry.get(component)
+        advances_to = reg.get("advances_to", "") if reg else ""
+
+        # Check whether this component had advanced the session state
+        if advances_to and advances_to == info["state"]:
+            # Find the pre-add state by scanning SCENARIO_TOPOLOGY for the
+            # state whose addable list contains this component and points
+            # to the current state
+            from catalog_data import SCENARIO_TOPOLOGY
+            scenario_topology = SCENARIO_TOPOLOGY.get(info["scenario"], {})
+            revert_to = None
+            for st, topo in scenario_topology.items():
+                for a in topo.get("addable", []):
+                    if a.get("id") == component and a.get("addsState") == info["state"]:
+                        revert_to = st
+                        break
+                if revert_to:
+                    break
+
+            if revert_to:
+                old_state = info["state"]
+                info["state"] = revert_to
+                try:
+                    revert_spec = _load_json(self._spec_path(info["scenario"], revert_to))
+                    info["running_components"] = list(revert_spec["components"]["running"])
+                    info["addable_components"] = revert_spec["components"].get("addable", [])
+                    info["required_to_advance"] = revert_spec["components"].get("required_to_advance", [])
+                except Exception:
+                    pass
+                logger.info("Session %s state reverted %s → %s after removing %s",
+                            session_id[:8], old_state, revert_to, component)
+            else:
+                # Fallback: make component re-addable from current spec
+                spec = _load_json(self._spec_path(info["scenario"], info["state"]))
+                originally_addable = spec["components"].get("addable", [])
+                if component in originally_addable and component not in info["addable_components"]:
+                    info["addable_components"].append(component)
+        else:
+            # No state advance — just make component re-addable if it was in the spec
+            spec = _load_json(self._spec_path(info["scenario"], info["state"]))
+            originally_addable = spec["components"].get("addable", [])
+            if component in originally_addable and component not in info["addable_components"]:
+                info["addable_components"].append(component)
+
         if reg:
             env_key = reg.get("app_env_key")
             if env_key:

@@ -33,6 +33,11 @@ from session_backend import (
     ComponentHealth,
 )
 from backends.docker_exec import ExecSocket, MultiplexReader
+from backends.component_lifecycle import (
+    LIFECYCLE,
+    render_supervisor_program,
+    build_env_rewrite_argv,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -530,42 +535,78 @@ class DockerBackend:
                 logger.debug("Cleanup error (non-fatal): %s", e)
 
     async def add_component(self, session_id: str, spec: ComponentSpec) -> None:
-        """Add a service to the session container via supervisorctl.
+        """Add a service to the session container, driven by its lifecycle spec.
 
-        The spec's env vars are written to /etc/supervisor/conf.d/app_env.conf,
-        the redis program config is placed in the include dir, and
-        supervisorctl update loads the new config and starts the service.
+        The per-tech steps (supervisor program, init/format, health-wait, topic
+        creation, env rewrite, app restart) all live as data in
+        component_lifecycle.LIFECYCLE — adding a new tech needs no edits here.
+        Dynamic env vars (redis URL, etc.) are handled by inject_env, called
+        from session_manager.add_component.
         """
         service = spec.name
-        cname = self._container_name(session_id)
-
-        # If the service is redis, enable it by placing its config and starting it
-        if service == "redis":
-            await self._exec_cmd(session_id, [
-                "sh", "-c",
-                """cat > /etc/supervisor/conf.d/redis.conf << 'EOF'
-[program:redis]
-command=redis-server /etc/redis/redis.conf
-user=root
-autostart=true
-autorestart=true
-priority=20
-startretries=3
-stopasgroup=true
-killasgroup=true
-stdout_logfile=/var/log/supervisor/redis.log
-stderr_logfile=/var/log/supervisor/redis.log
-EOF"""
-            ])
-            await self._exec_cmd(session_id, ["supervisorctl", "update"])
-            await self._exec_cmd(session_id, ["supervisorctl", "start", "redis"])
-
-        # Dynamic env vars (redis URL, etc.) are handled by inject_env,
-        # called from session_manager.add_component — no need to duplicate here.
+        await self._run_lifecycle(session_id, service, "add")
         logger.info("Added service %s to session %s", service, session_id[:8])
 
+    async def _run_lifecycle(self, session_id: str, service: str, phase: str) -> None:
+        """Execute the add/remove lifecycle spec for a component generically."""
+        steps = LIFECYCLE.get(service, {}).get(phase, {})
+        if not steps:
+            return
+
+        # 1) Write a supervisor [program] block and load it
+        prog = steps.get("supervisor_program")
+        if prog:
+            conf = render_supervisor_program(prog)
+            await self._exec_cmd(session_id, [
+                "sh", "-c",
+                f"cat > /etc/supervisor/conf.d/{prog['name']}.conf << 'EOF'\n{conf}\nEOF",
+            ])
+            await self._exec_cmd(session_id, ["supervisorctl", "update"])
+
+        # 2) Pre-start commands (init / storage format)
+        for cmd in steps.get("pre_commands", []):
+            await self._exec_cmd(session_id, cmd)
+
+        # 3) Start services
+        for svc in steps.get("start", []):
+            await self._exec_cmd(session_id, ["supervisorctl", "start", svc])
+
+        # 4) Health-wait loop until `expect` appears in output (or timeout)
+        hw = steps.get("health_wait")
+        if hw:
+            deadline = time.time() + hw.get("timeout", 60.0)
+            interval = hw.get("interval", 2.0)
+            while time.time() < deadline:
+                out = await self._exec_cmd(session_id, hw["cmd"])
+                if hw.get("expect", "") in out:
+                    break
+                await asyncio.sleep(interval)
+            else:
+                raise ComponentBootError(hw.get("error", f"{service} health wait timed out"))
+
+        # 5) Post-start commands (create topic, etc.)
+        for cmd in steps.get("post_commands", []):
+            await self._exec_cmd(session_id, cmd)
+
+        # 6) Rewrite /etc/app_env (enable/disable features for the app)
+        env_set = steps.get("env_set")
+        env_unset = steps.get("env_unset")
+        if env_set or env_unset:
+            await self._exec_cmd(
+                session_id, build_env_rewrite_argv(env_set or {}, env_unset or [])
+            )
+
+        # 7) Restart app so it re-reads env (starts/stops consumers, etc.)
+        if steps.get("restart_app"):
+            await self._exec_cmd(session_id, ["supervisorctl", "restart", "app"])
+
     async def remove_component(self, session_id: str, component: str) -> None:
-        """Stop a service inside the session container."""
+        """Stop a service inside the session container.
+
+        Generic teardown (stop + remove conf) always runs; any extra remove
+        steps (env revert, app restart — e.g. to stop kafka consumers running
+        inside the app process) come from component_lifecycle.LIFECYCLE.
+        """
         service = component
         try:
             await self._exec_cmd(session_id, ["supervisorctl", "stop", service])
@@ -577,6 +618,12 @@ EOF"""
             pass  # container gone, nothing to do
         except Exception as e:
             logger.debug("Remove service %s: %s (may already be gone)", service, e)
+
+        # Data-driven remove extras (env revert + app restart).
+        try:
+            await self._run_lifecycle(session_id, service, "remove")
+        except Exception as e:
+            logger.debug("Remove lifecycle for %s: %s", service, e)
 
         logger.info("Removed service %s from session %s", service, session_id[:8])
 

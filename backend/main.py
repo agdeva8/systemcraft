@@ -37,7 +37,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from catalog_data import ALL_CONCEPTS, SCENARIOS, SHELVES, TECHNOLOGIES
+import catalog_data
+from catalog_data import ALL_CONCEPTS, SCENARIOS, SHELVES, TECHNOLOGIES, get_topology
 from session_manager import SessionManager, VU_SCALE_FACTOR, MAX_ACTUAL_VUS, RPS_PER_VU
 import metrics_collector as mc
 import auth as auth_module
@@ -243,17 +244,13 @@ async def create_session(body: CreateSessionBody):
                     "addable_components": info.get("addable_components", []),
                     "required_to_advance": info.get("required_to_advance", []),
                 }
-        # Different scenario/state — enforce cap
-        active_count = sum(
-            1 for info in session_manager._sessions.values()
-            if info.get("user_tag") == body.user_tag
-        )
-        if active_count >= MAX_CONCURRENT_SESSIONS:
-            raise HTTPException(
-                status_code=429,
-                detail=f"Max {MAX_CONCURRENT_SESSIONS} concurrent session(s) per user. "
-                       "End your current session before starting a new one.",
-            )
+        # Different scenario/state — evict the user's existing session(s), then proceed
+        for sid in list(session_manager._sessions.keys()):
+            sinfo = session_manager._sessions.get(sid)
+            if sinfo and sinfo.get("user_tag") == body.user_tag:
+                logger.info("Evicting existing session %s for user %s (new: %s/%s)",
+                            sid[:8], body.user_tag, body.scenario, boot_state)
+                await session_manager.destroy_session(sid)
 
     session_id = str(uuid.uuid4())
     try:
@@ -346,8 +343,10 @@ async def get_session_manifest(session_id: str):
     scenario_entry = next((s for s in SCENARIOS if s["id"] == scenario), None)
     datastores = list(scenario_entry["stack"]) if scenario_entry else []
 
-    # Terminals: datastores + 'app'
-    terminals = list(datastores) + ["app"]
+    # Terminals: datastores + 'app', filtered to currently-running services
+    running = set(info.get("running_components", []))
+    running.add("app")  # app is always available
+    terminals = [s for s in (list(datastores) + ["app"]) if s in running]
 
     # Internals: datastores that have an /internals endpoint
     from catalog_data import INTERNALS_SERVICES
@@ -359,6 +358,8 @@ async def get_session_manifest(session_id: str):
     code_files_list: list[dict] = []
     if app_dir.exists():
         for py_file in sorted(app_dir.rglob("*.py")):
+            if py_file.name == "__init__.py":
+                continue
             rel = py_file.relative_to(app_dir)
             content = py_file.read_text()
             code_files_list.append({
@@ -373,6 +374,7 @@ async def get_session_manifest(session_id: str):
         "terminals": terminals,
         "internals": internals,
         "code_files": code_files_list,
+        "topology": get_topology(scenario, state),
     }
 
 
@@ -622,6 +624,146 @@ async def metrics_stream(session_id: str):
     return StreamingResponse(event_generator(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+# ── Recent Events (proxy to app) ──────────────────────────────────────────────
+
+@app.get("/api/session/{session_id}/events")
+async def get_session_events(session_id: str):
+    try:
+        info = session_manager.get_session_info(session_id)
+        if not info:
+            return {"produced": [], "consumed": []}
+
+        # Only kafka-based scenarios have events; skip for everything else
+        scenario = info.get('scenario', '')
+        EVENTS_SCENARIOS = {'stream_proc'}
+        if scenario not in EVENTS_SCENARIOS:
+            return {"produced": [], "consumed": []}
+
+        backend = session_manager.backend
+        if not backend:
+            return {"produced": [], "consumed": []}
+        app_port = await session_manager.get_container_port(session_id, "app", 8080)
+        app_host = "localhost"
+        if app_port is None:
+            fly_ip = getattr(backend, 'get_app_ip', lambda _: None)(session_id)
+            if fly_ip:
+                app_host = f"[{fly_ip}]"
+                app_port = 8080
+        if app_port is None:
+            return {"produced": [], "consumed": []}
+        url = f"http://{app_host}:{app_port}/recent-events"
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+            return resp.json()
+    except Exception:
+        return {"produced": [], "consumed": []}
+
+
+# ── Kafka Control (proxy to app) ───────────────────────────────────────────────
+
+async def _resolve_kafka_app_url(session_id: str) -> Optional[str]:
+    """Resolve the app host/port for kafka control proxying. Returns base URL or None."""
+    backend = session_manager.backend
+    if not backend:
+        return None
+    app_port = await session_manager.get_container_port(session_id, "app", 8080)
+    app_host = "localhost"
+    if app_port is None:
+        fly_ip = getattr(backend, 'get_app_ip', lambda _: None)(session_id)
+        if fly_ip:
+            app_host = f"[{fly_ip}]"
+            app_port = 8080
+    if app_port is None:
+        return None
+    return f"http://{app_host}:{app_port}"
+
+
+@app.post("/api/session/{session_id}/kafka/consumers")
+async def kafka_consumers_set(session_id: str, body: dict):
+    try:
+        info = session_manager.get_session_info(session_id)
+        if not info or info.get('scenario', '') != 'stream_proc':
+            return {"count": None}
+        base_url = await _resolve_kafka_app_url(session_id)
+        if not base_url:
+            return {"count": None}
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(f"{base_url}/control/consumers", json=body)
+            resp.raise_for_status()
+            return resp.json()
+    except Exception:
+        return {"count": None}
+
+
+@app.post("/api/session/{session_id}/kafka/consumers/kill")
+async def kafka_consumers_kill(session_id: str):
+    try:
+        info = session_manager.get_session_info(session_id)
+        if not info or info.get('scenario', '') != 'stream_proc':
+            return {"count": None}
+        base_url = await _resolve_kafka_app_url(session_id)
+        if not base_url:
+            return {"count": None}
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(f"{base_url}/control/consumers/kill")
+            resp.raise_for_status()
+            return resp.json()
+    except Exception:
+        return {"count": None}
+
+
+@app.post("/api/session/{session_id}/kafka/partitions")
+async def kafka_partitions_set(session_id: str, body: dict):
+    try:
+        info = session_manager.get_session_info(session_id)
+        if not info or info.get('scenario', '') != 'stream_proc':
+            return {"partitions": None}
+        base_url = await _resolve_kafka_app_url(session_id)
+        if not base_url:
+            return {"partitions": None}
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(f"{base_url}/control/partitions", json=body)
+            resp.raise_for_status()
+            return resp.json()
+    except Exception:
+        return {"partitions": None}
+
+
+@app.post("/api/session/{session_id}/kafka/pubsub")
+async def kafka_pubsub_toggle(session_id: str, body: dict):
+    try:
+        info = session_manager.get_session_info(session_id)
+        if not info or info.get('scenario', '') != 'stream_proc':
+            return {"enabled": False}
+        base_url = await _resolve_kafka_app_url(session_id)
+        if not base_url:
+            return {"enabled": False}
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(f"{base_url}/control/pubsub", json=body)
+            resp.raise_for_status()
+            return resp.json()
+    except Exception:
+        return {"enabled": False}
+
+
+@app.get("/api/session/{session_id}/kafka/state")
+async def kafka_state_get(session_id: str):
+    try:
+        info = session_manager.get_session_info(session_id)
+        if not info or info.get('scenario', '') != 'stream_proc':
+            return {"partitions": [], "analytics": {"members": 0, "lag": 0}, "pubsub": {"enabled": False, "members": 0, "lag": 0, "consumed": 0}}
+        base_url = await _resolve_kafka_app_url(session_id)
+        if not base_url:
+            return {"partitions": [], "analytics": {"members": 0, "lag": 0}, "pubsub": {"enabled": False, "members": 0, "lag": 0, "consumed": 0}}
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            resp = await client.get(f"{base_url}/kafka-state")
+            resp.raise_for_status()
+            return resp.json()
+    except Exception:
+        return {"partitions": [], "analytics": {"members": 0, "lag": 0}, "pubsub": {"enabled": False, "members": 0, "lag": 0, "consumed": 0}}
+
+
 # ── Heartbeat WebSocket ───────────────────────────────────────────────────────
 
 @app.websocket("/api/session/{session_id}/heartbeat")
@@ -708,6 +850,12 @@ async def diagnose(session_id: str, body: DiagnoseBody, x_user_tag: str = Header
     # Return a mock response when no API key is set
     if not api_key:
         return {"reply": "The Socratic tutor is not available - no API key configured.", "intent_detected": None, "next_state": None, "show_hint": False}
+    response = client.messages.create(
+        model="claude-opus-4-5",
+        max_tokens=512,
+        system=system,
+        messages=messages,
+    )
     reply = response.content[0].text
     return {"reply": reply, "intent_detected": None, "next_state": None, "show_hint": False}
 
@@ -827,7 +975,7 @@ async def terminal_ws(websocket: WebSocket, session_id: str, service: str):
         try:
             await websocket.send_json({"type": "status", "level": level, "message": message})
         except Exception:
-            pass
+            logger.warning("send_status failed: %s", traceback.format_exc())
 
     # Wait for boot only when still marked booting; postgres can attach once container exists
     boot_status = session_manager._sessions.get(session_id, {}).get("boot_status")
@@ -863,7 +1011,7 @@ async def terminal_ws(websocket: WebSocket, session_id: str, service: str):
             f"psql -U postgres -d {db_name} "
             '--variable=PROMPT1="sql> " --variable=PROMPT2="sql> "'],
         "redis": ["redis-cli"],
-        "kafka": ["/usr/bin/zsh"],
+        "kafka": ["/kafka-console.sh"],
         "app": ["/usr/bin/zsh"],
     }
     shell_cmd = shell_map.get(service, ["/bin/sh"])
@@ -982,6 +1130,8 @@ class ConfigBody(BaseModel):
 
 @app.post("/api/session/{session_id}/config")
 async def apply_config(session_id: str, body: ConfigBody, x_user_tag: str = Header("")):
+    import base64
+
     backend = session_manager.backend
     if not backend:
         raise HTTPException(status_code=503, detail="no backend loaded")
@@ -1009,7 +1159,87 @@ async def apply_config(session_id: str, body: ConfigBody, x_user_tag: str = Head
         reloaded_service = "app"
         target_component = "app"
 
-    import base64
+    # ── APP compile guard: syntax-check .py files BEFORE writing to live path ──
+    if target_component == "app" and body.filename.endswith(".py"):
+        tmp_path = f"/tmp/sc_check_{uuid.uuid4().hex}.py"
+        encoded = base64.b64encode(body.content.encode()).decode()
+        write_tmp_cmd = ["sh", "-c", f"echo {encoded} | base64 -d > {tmp_path}"]
+        try:
+            handle = await backend.exec_in_component(session_id, target_component, write_tmp_cmd, tty=False)
+            output = b""
+            while True:
+                chunk = await handle.recv()
+                if not chunk:
+                    break
+                output += chunk
+            await handle.close()
+        except Exception as e:
+            return {
+                "ok": False,
+                "reloaded_service": reloaded_service,
+                "reload_ms": int((time.time() - t0) * 1000),
+                "status": "fatal",
+                "error": f"temp write failed: {e}",
+                "log_tail": None,
+            }
+
+        compile_cmd = ["python3", "-m", "py_compile", tmp_path]
+        try:
+            handle = await backend.exec_in_component(session_id, target_component, compile_cmd, tty=False)
+            compile_output = b""
+            while True:
+                chunk = await handle.recv()
+                if not chunk:
+                    break
+                compile_output += chunk
+            await handle.close()
+        except Exception as e:
+            # cleanup temp file
+            try:
+                h = await backend.exec_in_component(session_id, target_component, ["rm", "-f", tmp_path], tty=False)
+                await h.recv()
+                await h.close()
+            except Exception:
+                pass
+            return {
+                "ok": False,
+                "reloaded_service": reloaded_service,
+                "reload_ms": int((time.time() - t0) * 1000),
+                "status": "compile_error",
+                "error": f"compile exec failed: {e}",
+                "log_tail": None,
+            }
+
+        if compile_output.strip():
+            # py_compile produced stderr — syntax/compile error
+            err_text = compile_output.decode(errors="replace")
+            # scrub temp path noise from error for readability
+            err_text = err_text.replace(tmp_path, body.filename)
+            # cleanup temp file
+            try:
+                h = await backend.exec_in_component(session_id, target_component, ["rm", "-f", tmp_path], tty=False)
+                await h.recv()
+                await h.close()
+            except Exception:
+                pass
+            return {
+                "ok": False,
+                "reloaded_service": reloaded_service,
+                "reload_ms": int((time.time() - t0) * 1000),
+                "status": "compile_error",
+                "error": err_text.strip() or "compile error",
+                "log_tail": None,
+            }
+
+        # compile passed — clean up temp file
+        try:
+            h = await backend.exec_in_component(session_id, target_component, ["rm", "-f", tmp_path], tty=False)
+            await h.recv()
+            await h.close()
+        except Exception:
+            pass
+
+    # ── Write content to destination ──
     encoded = base64.b64encode(body.content.encode()).decode()
     write_cmd = ["sh", "-c", f"echo {encoded} | base64 -d > {dest}"]
 
@@ -1023,16 +1253,113 @@ async def apply_config(session_id: str, body: ConfigBody, x_user_tag: str = Head
             output += chunk
         await handle.close()
     except Exception as e:
-        return {"ok": False, "error": f"write failed: {e}"}
+        return {
+            "ok": False,
+            "reloaded_service": reloaded_service,
+            "reload_ms": int((time.time() - t0) * 1000),
+            "status": "fatal",
+            "error": f"write failed: {e}",
+            "log_tail": None,
+        }
 
+    # ── Reload / restart ──
+    if target_component in ("postgres", "redis"):
+        # config-only reload, no process restart
+        try:
+            handle = await backend.exec_in_component(session_id, target_component, reload_cmd, tty=False)
+            await handle.recv()
+            await handle.close()
+        except Exception:
+            pass
+        return {
+            "ok": True,
+            "reloaded_service": reloaded_service,
+            "reload_ms": int((time.time() - t0) * 1000),
+            "status": "reloaded",
+            "error": None,
+            "log_tail": None,
+        }
+
+    # ── APP: restart via supervisorctl then poll for readiness ──
     try:
         handle = await backend.exec_in_component(session_id, target_component, reload_cmd, tty=False)
         await handle.recv()
         await handle.close()
+    except Exception as e:
+        return {
+            "ok": False,
+            "reloaded_service": reloaded_service,
+            "reload_ms": int((time.time() - t0) * 1000),
+            "status": "fatal",
+            "error": f"supervisor restart failed: {e}",
+            "log_tail": None,
+        }
+
+    # Poll supervisorctl status app up to 10 times (~0.5s apart)
+    final_status = None
+    for _ in range(10):
+        await asyncio.sleep(0.5)
+        try:
+            handle = await backend.exec_in_component(
+                session_id, target_component, ["supervisorctl", "status", "app"], tty=False
+            )
+            status_out = b""
+            while True:
+                chunk = await handle.recv()
+                if not chunk:
+                    break
+                status_out += chunk
+            await handle.close()
+            status_text = status_out.decode(errors="replace")
+            if "RUNNING" in status_text:
+                final_status = "running"
+                break
+            elif "FATAL" in status_text:
+                final_status = "fatal"
+                break
+            elif "BACKOFF" in status_text:
+                final_status = "fatal"
+                break
+            # "STARTING" → keep polling
+        except Exception:
+            continue
+
+    if final_status == "running":
+        return {
+            "ok": True,
+            "reloaded_service": reloaded_service,
+            "reload_ms": int((time.time() - t0) * 1000),
+            "status": "running",
+            "error": None,
+            "log_tail": None,
+        }
+
+    # App failed to start — fetch log tail
+    log_tail = None
+    try:
+        handle = await backend.exec_in_component(
+            session_id, target_component, ["tail", "-n", "40", "/var/log/supervisor/app.log"], tty=False
+        )
+        log_out = b""
+        while True:
+            chunk = await handle.recv()
+            if not chunk:
+                break
+            log_out += chunk
+        await handle.close()
+        if log_out.strip():
+            log_tail = log_out.decode(errors="replace")
     except Exception:
         pass
 
-    return {"ok": True, "reloaded_service": reloaded_service, "reload_ms": int((time.time() - t0) * 1000)}
+    return {
+        "ok": False,
+        "reloaded_service": reloaded_service,
+        "reload_ms": int((time.time() - t0) * 1000),
+        "status": "fatal",
+        "error": "app failed to start after reload",
+        "log_tail": log_tail,
+    }
 
 
 # ── Codefile ───────────────────────────────────────────────────────────────────
@@ -1056,7 +1383,7 @@ def get_codefile(session_id: str, filename: str):
     language = _EXT_LANG.get(ext, "text")
 
     shared_app = _INFRA_BASE / scenario / "app" / filename
-    for candidate in [base / filename, base / "app" / filename, shared_app]:
+    for candidate in [base / filename, base / "app" / filename, shared_app, _INFRA_BASE / scenario / filename]:
         if candidate.exists():
             return {"filename": filename, "content": candidate.read_text(), "language": language}
 
@@ -1138,7 +1465,35 @@ async def internals_kafka(session_id: str):
     backend = session_manager.backend
     if not backend:
         raise HTTPException(status_code=503, detail="no backend loaded")
-    return await mc.kafka_internals(backend, session_id)
+    result = await mc.kafka_internals(backend, session_id)
+
+    # Merge kafka-state data (member assignments, analytics, pubsub) from the app
+    if result.get("available"):
+        try:
+            base_url = await _resolve_kafka_app_url(session_id)
+            if base_url:
+                async with httpx.AsyncClient(timeout=3.0) as client:
+                    state_resp = await client.get(f"{base_url}/kafka-state")
+                    state_resp.raise_for_status()
+                    state_data = state_resp.json()
+                    # Build a lookup: partition number -> member
+                    member_by_partition = {
+                        p["partition"]: p.get("member", "-")
+                        for p in state_data.get("partitions", [])
+                    }
+                    # Attach member to each existing partition
+                    for p in result.get("partitions", []):
+                        pn = p.get("partition")
+                        if pn is not None:
+                            p["member"] = member_by_partition.get(pn, "-")
+                    # Attach analytics and pubsub summaries
+                    result["analytics"] = state_data.get("analytics", {"members": 0, "lag": 0})
+                    result["pubsub"] = state_data.get("pubsub", {"enabled": False, "members": 0, "lag": 0, "consumed": 0})
+        except Exception:
+            # If kafka-state fetch fails, keep existing result as-is
+            pass
+
+    return result
 
 
 # ── Logs SSE stream (push-based, reads from session manager's log queue) ─────
