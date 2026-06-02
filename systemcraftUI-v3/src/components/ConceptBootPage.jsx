@@ -76,6 +76,25 @@ export default function ConceptBootPage({ concept, sessionId, bootError, onRetry
           <div className="sc-body-sm" style={{ color: 'var(--ink-2)', marginBottom: 12 }}>
             {concept?.desc}
           </div>
+          {concept?.blurb && (
+            <div className="sc-body-sm" style={{ color: 'var(--ink-2)', marginBottom: 10, lineHeight: 1.6 }}>
+              {concept.blurb}
+            </div>
+          )}
+          {concept?.sample_event && Object.keys(concept.sample_event).length > 0 && (
+            <div className="sc-card" style={{
+              padding: '10px 12px', marginBottom: 10,
+              background: 'var(--surface-2)', border: '1px solid var(--border)',
+            }}>
+              <div className="sc-label" style={{ fontSize: '0.6875rem', letterSpacing: '0.06em', marginBottom: 6 }}>
+                Sample event
+              </div>
+              <pre className="sc-code" style={{
+                fontSize: '0.6875rem', lineHeight: 1.6, margin: 0,
+                whiteSpace: 'pre-wrap', color: 'var(--ink-2)',
+              }}>{JSON.stringify(concept.sample_event, null, 2)}</pre>
+            </div>
+          )}
           {concept?.stack && concept.stack.length > 0 && (
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
               {concept.stack.map(s => (

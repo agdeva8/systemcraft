@@ -80,10 +80,10 @@ export const SCENARIO_SERVICES = {
         id: 'kafka',
         name: 'Kafka',
         port: ':9092',
-        meta: ['broker', '3 partitions'],
-        addState: 'state1_partitions',
+        meta: ['broker', '6 partitions'],
+        addState: 'state1_kafka',
         removeState: 'state0_baseline',
-        presentIn: ['state1_partitions', 'state2_at_least_once', 'state3_offsets'],
+        presentIn: ['state1_kafka'],
       },
     ],
   },
@@ -107,6 +107,26 @@ export const SCENARIO_SERVICES = {
     core: ['client', 'app', 'postgres'],
     addable: [],
   },
+}
+
+/* ── Per-scenario metadata (objective, steps, scorecard subline) ──── */
+export const SCENARIO_META = {
+  url_shortener: {
+    objective: 'Diagnose connection pool exhaustion then add a Redis cache layer — cache hit ratio must exceed 85%.',
+    steps: ['Baseline', 'Cache layer', 'Thundering herd', 'Hot key'],
+    subline: "Cache layer won't save you when 80% of traffic is one URL.",
+  },
+  stream_proc: {
+    objective: 'Diagnose synchronous DB-write pool exhaustion, then add Kafka to decouple writes — ingest p99 must drop below 50ms with consumer lag draining.',
+    steps: ['Sync overload', 'Kafka decoupled'],
+    subline: 'Synchronous writes exhaust the pool — a queue decouples producers from consumers.',
+  },
+}
+
+export const SCENARIO_META_FALLBACK = {
+  objective: 'Diagnose the failure, then add the missing component to fix it.',
+  steps: ['Baseline', 'Fixed'],
+  subline: 'Diagnose and resolve the root cause to restore system health.',
 }
 
 export function getAddableServices(scenario, currentState) {

@@ -241,6 +241,12 @@ export default function CodePanel({ onApply, onContextChange, onAiOpen }) {
   const [todoIndex, setTodoIndex] = useState(0)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settings, setSettings] = useState(loadSettings)
+  const [reloadState, setReloadState] = useState(null)
+  const [reloading, setReloading] = useState(false)
+  // Transient "✓ pushed · reloading" confirmation — clears after a few seconds
+  // so the Apply button re-enables and the user can apply again if needed.
+  const [justPushed, setJustPushed] = useState(false)
+  const justPushedTimer = useRef(null)
   const fileTreeInitRef = useRef(false)
 
   const editorRef = useRef(null)
@@ -380,6 +386,9 @@ export default function CodePanel({ onApply, onContextChange, onAiOpen }) {
     }
   }, [activeFile, onContextChange, fileContents, language])
 
+  // Clear reload error when switching files
+  useEffect(() => { setReloadState(null) }, [activeFile])
+
   // Auto-navigate when a component is added
   useEffect(() => {
     if (!lastComponentAdded) return
@@ -419,16 +428,44 @@ export default function CodePanel({ onApply, onContextChange, onAiOpen }) {
     applyDecorations()
   }, [activeFile, applied, applyDecorations])
 
+  // Flash the "✓ pushed · reloading" confirmation, then re-enable Apply.
+  const flashPushed = useCallback(() => {
+    setJustPushed(true)
+    if (justPushedTimer.current) clearTimeout(justPushedTimer.current)
+    justPushedTimer.current = setTimeout(() => setJustPushed(false), 4000)
+  }, [])
+
+  useEffect(() => () => { if (justPushedTimer.current) clearTimeout(justPushedTimer.current) }, [])
+
   async function handleApply() {
     if (!appReady) return
     const content = fileContents[activeFile] || ''
-    if (sessionId) {
-      try { await applyConfig(sessionId, activeFile, content) } catch {}
+    if (!sessionId) {
+      setApplied(true)
+      setTodoIndex(0)
+      flashPushed()
+      if (decorationsRef.current) decorationsRef.current.clear()
+      if (onApply) onApply()
+      return
     }
-    setApplied(true)
-    setTodoIndex(0)
-    if (decorationsRef.current) decorationsRef.current.clear()
-    if (onApply) onApply()
+    setReloading(true)
+    setReloadState(null)
+    try {
+      const result = await applyConfig(sessionId, activeFile, content)
+      if (result.ok) {
+        setApplied(true)
+        setTodoIndex(0)
+        flashPushed()
+        if (decorationsRef.current) decorationsRef.current.clear()
+        if (onApply) onApply()
+      } else {
+        setReloadState({ status: result.status, error: result.error, log_tail: result.log_tail })
+      }
+    } catch (err) {
+      setReloadState({ status: 'fatal', error: 'network error reaching backend', log_tail: null })
+    } finally {
+      setReloading(false)
+    }
   }
 
   /** Observe <html data-theme> changes — re-define + re-apply Monaco themes */
@@ -647,7 +684,11 @@ export default function CodePanel({ onApply, onContextChange, onAiOpen }) {
                 theme={settings.theme}
                 beforeMount={handleEditorWillMount}
                 onMount={handleEditorDidMount}
-                onChange={val => setFileContents(prev => ({ ...prev, [activeFile]: val || '' }))}
+                onChange={val => {
+                  setFileContents(prev => ({ ...prev, [activeFile]: val || '' }))
+                  setReloadState(null)
+                  setJustPushed(false)
+                }}
                 options={{
                   fontSize: settings.fontSize,
                   fontFamily: '"JetBrains Mono", monospace',
@@ -685,29 +726,79 @@ export default function CodePanel({ onApply, onContextChange, onAiOpen }) {
         {/* Apply bar */}
         {activeFile && (
           <div
-            className="px-4 py-[0.875rem] border-t border-line1 shrink-0 flex items-center justify-end gap-3 transition-colors duration-300"
-            style={{ backgroundColor: applied ? C.okSoft : C.bg1 }}
+            className="px-4 border-t border-line1 shrink-0 transition-colors duration-300"
+            style={{
+              backgroundColor: justPushed ? C.okSoft : (reloadState ? C.critSoft : C.bg1),
+              paddingTop: reloadState ? '0.75rem' : '0.875rem',
+              paddingBottom: reloadState ? '0.75rem' : '0.875rem',
+            }}
           >
-            {applied && (
-              <div className="font-mono text-[0.5625rem] text-ok flex items-center gap-1">
-                ✓ pushed to {applyService} · reloading
+            {/* Error details box */}
+            {reloadState && (
+              <div className="mb-3">
+                <div className="flex items-center justify-between mb-2">
+                  <div className="font-mono text-[0.5625rem] text-crit flex items-center gap-1">
+                    ✗ Reload failed
+                  </div>
+                  <button
+                    onClick={() => setReloadState(null)}
+                    className="font-mono text-xs text-ink4 hover:text-ink2 bg-transparent border-0 cursor-pointer leading-none px-1 transition-colors"
+                  >
+                    ×
+                  </button>
+                </div>
+
+                {reloadState.status === 'compile_error' && (
+                  <div>
+                    <div className="font-mono text-[0.5625rem] text-crit mb-1">Compile error</div>
+                    <pre
+                      className="font-mono text-[0.625rem] text-ink2 bg-bg0 p-2 rounded overflow-auto max-h-[160px] whitespace-pre-wrap"
+                      style={{ border: `1px solid color-mix(in srgb, ${C.crit} 15%, transparent)` }}
+                    >{reloadState.error}</pre>
+                  </div>
+                )}
+                {reloadState.status === 'fatal' && (
+                  <div>
+                    <div className="font-mono text-[0.5625rem] text-crit mb-1">App crashed on reload</div>
+                    <pre
+                      className="font-mono text-[0.625rem] text-ink2 bg-bg0 p-2 rounded overflow-auto max-h-[160px] whitespace-pre-wrap"
+                      style={{ border: `1px solid color-mix(in srgb, ${C.crit} 15%, transparent)` }}
+                    >{reloadState.log_tail || reloadState.error}</pre>
+                  </div>
+                )}
               </div>
             )}
-            <button
-              onClick={handleApply}
-              disabled={applied || !appReady}
-              className="font-mono text-xs font-semibold rounded px-4 py-1.5 shrink-0 transition-opacity disabled:cursor-default disabled:opacity-35"
-              style={{
-                color: applied ? C.ok : C.bg0,
-                backgroundColor: applied ? 'transparent' : C.accent,
-                border: applied ? `1px solid color-mix(in srgb, ${C.ok} 33%, transparent)` : `1px solid ${C.accent}`,
-                cursor: (applied || !appReady) ? 'default' : 'pointer',
-              }}
-              onMouseEnter={e => { if (!applied && appReady) e.currentTarget.style.opacity = '0.88' }}
-              onMouseLeave={e => { if (!applied && appReady) e.currentTarget.style.opacity = '1' }}
-            >
-              {applied ? '✓ Applied' : `▶ Reload ${applyService}`}
-            </button>
+
+            <div className="flex items-center justify-end gap-3">
+              {justPushed && !reloadState && (
+                <div className="font-mono text-[0.5625rem] text-ok flex items-center gap-1">
+                  ✓ pushed to {applyService} · reloading
+                </div>
+              )}
+              <button
+                onClick={handleApply}
+                disabled={reloading || justPushed || !appReady}
+                className="font-mono text-xs font-semibold rounded px-4 py-1.5 shrink-0 transition-opacity disabled:cursor-default disabled:opacity-35"
+                style={{
+                  color: justPushed ? C.ok : C.bg0,
+                  backgroundColor: justPushed ? 'transparent' : (reloadState ? C.crit : C.accent),
+                  border: justPushed
+                    ? `1px solid color-mix(in srgb, ${C.ok} 33%, transparent)`
+                    : (reloadState
+                      ? `1px solid ${C.crit}`
+                      : `1px solid ${C.accent}`),
+                  cursor: (reloading || justPushed || !appReady) ? 'default' : 'pointer',
+                }}
+                onMouseEnter={e => {
+                  if (!reloading && !justPushed && appReady) e.currentTarget.style.opacity = '0.88'
+                }}
+                onMouseLeave={e => {
+                  if (!reloading && !justPushed && appReady) e.currentTarget.style.opacity = '1'
+                }}
+              >
+                {reloading ? '… reloading' : (justPushed ? '✓ Applied' : (reloadState ? '✗ Retry' : `▶ Reload ${applyService}`))}
+              </button>
+            </div>
           </div>
         )}
       </div>

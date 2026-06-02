@@ -167,6 +167,9 @@ export async function addComponent(session_id, component) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ component }),
   })
+  if (!res.ok) {
+    throw new Error(`addComponent failed with status ${res.status}`)
+  }
   return res.json()
 }
 
@@ -257,10 +260,94 @@ export async function fetchScaleConfig() {
   return res.json()
 }
 
+export async function fetchEvents(session_id) {
+  try {
+    const res = await fetch(`${API_BASE}/api/session/${session_id}/events`)
+    if (!res.ok) return { produced: [], consumed: [] }
+    return res.json()
+  } catch {
+    return { produced: [], consumed: [] }
+  }
+}
+
+export async function fetchAggregates(session_id) {
+  try {
+    const res = await fetch(`${API_BASE}/api/session/${session_id}/aggregates`)
+    if (!res.ok) return { aggregates: [], total_events: 0, distinct_types: 0 }
+    return res.json()
+  } catch {
+    return { aggregates: [], total_events: 0, distinct_types: 0 }
+  }
+}
+
 export async function fetchManifest(session_id) {
   const res = await fetch(`${API_BASE}/api/session/${session_id}/manifest`)
   if (!res.ok) throw new Error(`manifest fetch failed: ${res.status}`)
   return res.json()
+}
+
+export async function scaleConsumers(session_id, count) {
+  try {
+    const res = await fetch(`${API_BASE}/api/session/${session_id}/kafka/consumers`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ count }),
+    })
+    if (!res.ok) throw new Error(`scaleConsumers failed: ${res.status}`)
+    return res.json()
+  } catch {
+    return { count }
+  }
+}
+
+export async function killConsumer(session_id) {
+  try {
+    const res = await fetch(`${API_BASE}/api/session/${session_id}/kafka/consumers/kill`, {
+      method: 'POST',
+    })
+    if (!res.ok) throw new Error(`killConsumer failed: ${res.status}`)
+    return res.json()
+  } catch {
+    return { count: 0 }
+  }
+}
+
+export async function setPartitions(session_id, count) {
+  try {
+    const res = await fetch(`${API_BASE}/api/session/${session_id}/kafka/partitions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ count }),
+    })
+    if (!res.ok) throw new Error(`setPartitions failed: ${res.status}`)
+    return res.json()
+  } catch {
+    return { partitions: count }
+  }
+}
+
+export async function setPubsub(session_id, enabled) {
+  try {
+    const res = await fetch(`${API_BASE}/api/session/${session_id}/kafka/pubsub`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    })
+    if (!res.ok) throw new Error(`setPubsub failed: ${res.status}`)
+    return res.json()
+  } catch {
+    return { enabled }
+  }
+}
+
+export async function fetchKafkaState(session_id) {
+  try {
+    const res = await fetch(`${API_BASE}/api/session/${session_id}/kafka/state`)
+    if (!res.ok) return { partitions: [], analytics: { members: 0, lag: 0 }, pubsub: { enabled: false, members: 0, lag: 0, consumed: 0 } }
+    return res.json()
+  } catch {
+    return { partitions: [], analytics: { members: 0, lag: 0 }, pubsub: { enabled: false, members: 0, lag: 0, consumed: 0 } }
+  }
 }
 
 export async function registerUser(userTag, username) {

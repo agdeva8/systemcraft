@@ -2,16 +2,18 @@ import { useState, useCallback, useEffect, useContext, createContext, useRef, us
 import { DockviewReact } from 'dockview'
 import { themeAbyss } from 'dockview-core'
 import 'dockview/dist/styles/dockview.css'
-import { Sparkles, Terminal, Boxes, BookOpen, Code, Play } from 'lucide-react'
+import { Sparkles, Terminal, Boxes, BookOpen, Code, Play, Activity } from 'lucide-react'
 import ThemeToggle from './ThemeToggle'
 import { C } from '../theme'
 import DiagramPanel from '../panels/DiagramPanel'
 import TutorPanel from '../panels/TutorPanel'
 import TerminalPanel from '../panels/TerminalPanel'
 import CodePanel from '../panels/CodePanel'
+import LoadConsolePanel from '../panels/LoadConsolePanel'
 import AiPanel from '../panels/AiPanel'
 import FloatingWrapper from './FloatingWrapper'
 import { metricsEventSource, bootEventSource, getSessionInfo, applyState, setTraffic as apiSetTraffic, addComponent as apiAddComponent, removeComponent as apiRemoveComponent, fetchManifest } from '../lib/api'
+import { SCENARIO_META, SCENARIO_META_FALLBACK, SCENARIO_SERVICES } from '../lib/scenarioConfig'
 import { useSessionLifecycle } from '../hooks/useSessionLifecycle'
 
 /* ── Shared context so panel components get live props ─────────── */
@@ -37,15 +39,19 @@ function DvCode() {
   const { onApply, onContextChange, onAiOpen } = useContext(SessionCtx)
   return <div className="h-full overflow-hidden"><CodePanel onApply={onApply} onContextChange={onContextChange} onAiOpen={onAiOpen} /></div>
 }
+function DvLoad() {
+  return <div className="h-full overflow-hidden"><LoadConsolePanel /></div>
+}
 const DV_COMPONENTS = {
   terminal: DvTerminal,
   diagram: DvDiagram,
   tutor: DvTutor,
   code: DvCode,
+  load: DvLoad,
 }
 
 /* ── Tab icons (lucide) ────────────────────────────────────────── */
-const TAB_ICONS = { terminal: Terminal, diagram: Boxes, tutor: BookOpen, code: Code }
+const TAB_ICONS = { terminal: Terminal, diagram: Boxes, tutor: BookOpen, code: Code, load: Activity }
 
 /* ── Panel metadata ─────────────────────────────────────────────── */
 const PANEL_META = {
@@ -53,6 +59,7 @@ const PANEL_META = {
   diagram:  { title: 'Architecture',    verb: 'Diagnose',   ring: C.warn   },
   tutor:    { title: 'Socratic Tutor',  verb: 'Understand', ring: C.accent },
   code:     { title: 'Code Editor',     verb: 'Fix',        ring: C.ok     },
+  load:     { title: 'Load',            verb: 'Traffic',    ring: C.accent },
 }
 
 /* ── Tab renderer (dual-mode TabBtn pattern) ────────────────────── */
@@ -119,11 +126,15 @@ function FloatingCode() {
   const { onApply, onContextChange, onAiOpen } = useContext(SessionCtx)
   return <CodePanel onApply={onApply} onContextChange={onContextChange} onAiOpen={onAiOpen} />
 }
+function FloatingLoad() {
+  return <LoadConsolePanel />
+}
 const FLOATING_RENDERERS = {
   terminal: FloatingTerminal,
   diagram: FloatingDiagram,
   tutor: FloatingTutor,
   code: FloatingCode,
+  load: FloatingLoad,
 }
 
 const DV_TAB_COMPONENTS = {
@@ -131,6 +142,7 @@ const DV_TAB_COMPONENTS = {
   diagram: CustomTab,
   tutor: CustomTab,
   code: CustomTab,
+  load: CustomTab,
 }
 
 /* ── Per-group header action buttons ────────────────────────────── */
@@ -264,8 +276,7 @@ function BootProgressInline({ bootPhase, bootProgress, sessionError, waitingForS
   )
 }
 
-/* ── Progress steps ─────────────────────────────────────────────── */
-const STEPS = ['Baseline', 'Cache layer', 'Thundering herd', 'Hot key']
+/* ── Progress steps (replaced below from scenario config) ─────── */
 
 /* ── Dockview CSS overrides — dual-mode tab strip ───────────────── */
 const DV_STYLE = `
@@ -354,8 +365,13 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
   const appReady = Boolean(sessionId && !sessionError && metricsLive)
   const showBootInMetrics = !appReady
   const scenario = view?.scenario || 'url_shortener'
+  const scenarioMeta = SCENARIO_META[scenario] || SCENARIO_META_FALLBACK
+  const STEPS = scenarioMeta.steps
+  const OBJECTIVE = scenarioMeta.objective
   const { isConnected } = useSessionLifecycle(sessionId)
-  const OBJECTIVE = 'Diagnose connection pool exhaustion then add a Redis cache layer — cache hit ratio must exceed 85%.'
+
+  // Persist scenario for downstream use (e.g. Scorecard)
+  useEffect(() => { sessionStorage.setItem('scenario', scenario) }, [scenario])
 
   // Clear the transient "starting…" state once k6 actually reports running (or safety timeout).
   // Also clear if trafficRunning gets reset externally (e.g. stopTraffic by component add/remove).
@@ -376,14 +392,21 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
   const onAddComponent = useCallback(async (component) => {
     stopTraffic()
     if (!sessionId || !appReady) return
+    const prevState = currentState
+    // Advance frontend state up-front so the topology-driven diagram reflects
+    // the new component immediately (rendered as "starting…" while it boots)
+    // instead of waiting on the full ~30-120s boot before the manifest moves.
+    const targetState = manifest?.topology?.addable?.find(a => a.id === component)?.addsState
+    if (targetState) setCurrentState(targetState)
     setRunningComponents(prev => prev.includes(component) ? prev : [...prev, `${component}:booting`])
     try {
       await apiAddComponent(sessionId, component)
     } catch (e) {
       console.error('addComponent failed:', e)
       setRunningComponents(prev => prev.filter(c => c !== component && c !== `${component}:booting`))
+      if (targetState) setCurrentState(prevState)
     }
-  }, [sessionId, appReady])
+  }, [sessionId, appReady, manifest, currentState])
 
   const onRemoveComponent = useCallback(async (component) => {
     stopTraffic()
@@ -394,14 +417,22 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
     ))
     try {
       await apiRemoveComponent(sessionId, component)
+      // Revert frontend state to the pre-add state so manifest refetch
+      // picks up the reverted topology (kafka removed from base)
+      const svcCfg = SCENARIO_SERVICES[scenario]
+      const svcEntry = svcCfg?.addable?.find(a => a.id === component)
+      if (svcEntry?.removeState) {
+        setCurrentState(svcEntry.removeState)
+      }
       setRunningComponents(prev => prev.filter(c => c !== `${component}:removing`))
       setAddableComponents(prev => prev.includes(component) ? prev : [...prev, component])
+      pendingRemoval.current.delete(component)
     } catch (e) {
       console.error('removeComponent failed:', e)
       pendingRemoval.current.delete(component)
       setRunningComponents(prev => prev.map(c => c === `${component}:removing` ? component : c))
     }
-  }, [sessionId, appReady])
+  }, [sessionId, appReady, scenario])
 
   const onTransitionState = useCallback(async (newState) => {
     stopTraffic()
@@ -552,7 +583,7 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
     let cancelled = false
     fetchManifest(sessionId).then(m => { if (!cancelled) setManifest(m) }).catch(() => {})
     return () => { cancelled = true }
-  }, [sessionId, appReady])
+  }, [sessionId, appReady, currentState])
 
   // Flash cells when they cross thresholds
   useEffect(() => {
@@ -597,6 +628,10 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
       position: { direction: 'within', referencePanel: 'tutor' },
     })
     event.api.addPanel({
+      id: 'load', component: 'load', tabComponent: 'load', title: 'Load',
+      position: { direction: 'within', referencePanel: 'terminal' },
+    })
+    event.api.addPanel({
       id: 'code', component: 'code', tabComponent: 'code', title: 'Code Editor',
       position: { direction: 'within', referencePanel: 'tutor' },
     })
@@ -608,6 +643,9 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
 
   const ctxValue = {
     traffic,
+    trafficRunning,
+    trafficStarting,
+    stopTraffic,
     advanced,
     target,
     sessionId,

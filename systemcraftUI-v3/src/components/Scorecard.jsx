@@ -1,4 +1,5 @@
 import { C } from '../theme'
+import { SCENARIO_META, SCENARIO_META_FALLBACK } from '../lib/scenarioConfig'
 
 const CONCEPTS = [
   { name: 'Cache-Aside', at: '00:42', ok: true },
@@ -15,10 +16,10 @@ const DELTAS = [
   { k: 'redis hit ratio', before: '—', after: '92.3%', ok: true },
 ]
 
-const TIERS = [
+const BASE_TIERS = [
   { t: 'T1', name: 'Baseline → cache', at: '00:42', done: true, sub: 'Identified pool exhaustion. Added Redis cache-aside.' },
   { t: 'T2', name: 'Thundering herd', at: '04:12', done: true, sub: 'Spotted aligned TTLs. Added TTL jitter.' },
-  { t: 'T3', name: 'Hot key (in progress)', at: '—', done: false, sub: "Cache layer won't save you when 80% of traffic is one URL." },
+  { t: 'T3', name: 'Hot key (in progress)', at: '—', done: false, sub: null },
   { t: 'T4', name: 'L1 cache', at: '—', done: false, sub: 'Locked' },
 ]
 
@@ -29,6 +30,9 @@ const NEXT = [
 ]
 
 export default function Scorecard({ onBack }) {
+  const scenario = typeof window !== 'undefined' ? sessionStorage.getItem('scenario') || 'url_shortener' : 'url_shortener'
+  const meta = SCENARIO_META[scenario] || SCENARIO_META_FALLBACK
+  const TIERS = BASE_TIERS.map(t => t.t === 'T3' ? { ...t, sub: meta.subline || 'In progress' } : t)
   const score = 94
   return (
     <div className="flex-1 overflow-y-auto" style={{ background: 'var(--bg)' }}>

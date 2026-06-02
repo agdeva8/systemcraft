@@ -78,11 +78,13 @@ function useTerminalWs(sessionId, service, containerRef, active, canConnect) {
     if (!termRef.current || !sessionId || !canConnect || closingRef.current) return
 
     const gen = ++connectGenRef.current
-    if (wsRef.current?.readyState === WebSocket.OPEN) return
+    if (wsRef.current?.readyState === WebSocket.OPEN || wsRef.current?.readyState === WebSocket.CONNECTING) return
 
     if (wsRef.current) {
       try {
         wsRef.current.onclose = null
+        wsRef.current.onmessage = null
+        wsRef.current.onerror = null
         wsRef.current.close()
       } catch {}
       wsRef.current = null
@@ -125,10 +127,18 @@ function useTerminalWs(sessionId, service, containerRef, active, canConnect) {
     ws.onclose = (e) => {
       if (gen !== connectGenRef.current || closingRef.current) return
       if (wsRef.current === ws) wsRef.current = null
-      if (e.code === 4004) {
-        setConnStatus({ level: 'error', message: 'session ended' })
+
+      // Application-level close codes (4000–4999) and normal closure (1000)
+      // are intentional from the backend — do NOT retry as if they were
+      // network errors.  Wait for canConnect to flip; the connect effect
+      // will reconnect once the session is truly ready.
+      const intentional = (e.code >= 4000 && e.code <= 4999) || e.code === 1000
+      if (intentional || !canConnect) {
+        setConnStatus({ level: 'error', message: 'connection closed \u2014 waiting for session readiness' })
         return
       }
+
+      // Network-level close (1006, 0, etc.) — retry with backoff
       if (retriesRef.current < 8) {
         retriesRef.current++
         const delay = Math.min(1000 * Math.pow(1.5, retriesRef.current - 1), 15000)
@@ -183,22 +193,14 @@ function useTerminalWs(sessionId, service, containerRef, active, canConnect) {
     })
   }, [active, attach])
 
-  // Connect when session is ready; reconnect only when sessionId/readiness changes
+  // Connect when session is ready; keep socket alive across tab switches
   useEffect(() => {
     if (!active || !sessionId || !canConnect) return
+    // Already connected/connecting — reuse existing socket, don't tear down
+    if (wsRef.current && (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)) return
     retriesRef.current = 0
     connectWs()
-    return () => {
-      connectGenRef.current++
-      clearTimeout(retryRef.current)
-      if (wsRef.current) {
-        try {
-          wsRef.current.onclose = null
-          wsRef.current.close()
-        } catch {}
-        wsRef.current = null
-      }
-    }
+    // No cleanup — socket survives tab visibility toggles; unmount cleanup handles real teardown
   }, [active, sessionId, canConnect, connectWs])
 
   // Refit on container resize
@@ -229,7 +231,7 @@ function useTerminalWs(sessionId, service, containerRef, active, canConnect) {
       connectGenRef.current++
       clearTimeout(retryRef.current)
       if (wsRef.current) {
-        try { wsRef.current.onclose = null; wsRef.current.close() } catch {}
+        try { wsRef.current.onclose = null; wsRef.current.onmessage = null; wsRef.current.onerror = null; wsRef.current.close() } catch {}
       }
       termRef.current?.dispose()
       mountedRef.current = false
@@ -300,7 +302,7 @@ export default function TerminalPanel() {
           <ChevronLeft size={14} />
         </button>
 
-        <div ref={tabsScrollRef} className="flex-1 flex overflow-hidden" style={{ scrollBehavior: 'smooth' }}>
+        <div ref={tabsScrollRef} className="flex-1 flex overflow-x-auto flex-nowrap" style={{ scrollBehavior: 'smooth', scrollbarWidth: 'none' }}>
           {tabs.map(t => (
             <button
               key={t.id}
