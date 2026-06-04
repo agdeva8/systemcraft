@@ -37,7 +37,7 @@ import persistence
 logger = logging.getLogger(__name__)
 
 SESSION_TTL = timedelta(minutes=45)
-HEARTBEAT_TIMEOUT = 10
+HEARTBEAT_TIMEOUT = 30
 CLEANUP_INTERVAL = 15
 
 VU_SCALE_FACTOR = 10
@@ -94,6 +94,7 @@ class SessionManager:
         self._boot_queues: dict[str, list[asyncio.Queue]] = {}
         self._boot_histories: dict[str, deque] = {}
         self._boot_tasks: dict[str, asyncio.Task] = {}
+        self._backend_ids: dict[str, str] = {}
         self._load_registries()
 
     def _load_registries(self):
@@ -103,8 +104,18 @@ class SessionManager:
         else:
             logger.warning("component_registry.json not found at %s", _REGISTRY_PATH)
 
+    def _bid(self, session_id: str) -> str:
+        """Resolve the actual backend session identifier.
+
+        During state transitions a new backend container is booted under a
+        temporary id.  Once verified healthy the mapping moves so all future
+        backend calls target the new container without changing the public
+        session_id.
+        """
+        return self._backend_ids.get(session_id, session_id)
+
     async def _run_in_container(self, session_id: str, cmd: list[str]) -> str:
-        handle = await self._backend.exec_in_component(session_id, 'session', cmd, tty=False)
+        handle = await self._backend.exec_in_component(self._bid(session_id), 'session', cmd, tty=False)
         chunks = []
         try:
             while True:
@@ -125,6 +136,16 @@ class SessionManager:
     @property
     def backend(self) -> Optional[SessionBackend]:
         return self._backend
+
+    def resolve_backend_sid(self, session_id: str) -> str:
+        """Resolve the backend session id for callers that talk to the backend directly.
+
+        Callers in main.py and metrics_collector that invoke backend.exec_in_component()
+        or backend.get_container_port() with a raw session_id must route through this
+        so transitioned sessions (where _backend_ids maps session_id -> temp_sid) hit
+        the correct container.
+        """
+        return self._bid(session_id)
 
     # ------------------------------------------------------------------
     # Spec loading helpers
@@ -382,9 +403,16 @@ class SessionManager:
     async def _boot_session(self, session_id: str, scenario: str, state: str, spec: dict, t0: float) -> None:
         """Build image, create container, mark session ready."""
         components: list[ComponentSpec] = []
-        for component in spec["components"]["running"]:
-            comp_spec = self._build_component_spec(session_id, component, spec)
-            components.append(comp_spec)
+        if spec.get("single_container"):
+            # Co-located scenario (e.g. stream_proc): kafka/postgres live INSIDE
+            # the app/state image (supervisord, localhost env), not as separate
+            # machines. Boot ONE machine — the "app" — using the state image.
+            # running_components still lists all services for the UI diagram.
+            components.append(self._build_component_spec(session_id, "app", spec))
+        else:
+            for component in spec["components"]["running"]:
+                comp_spec = self._build_component_spec(session_id, component, spec)
+                components.append(comp_spec)
 
         try:
             self._emit_boot(session_id, "image", "Building Docker image (if needed)")
@@ -397,22 +425,26 @@ class SessionManager:
                 self._emit_boot(session_id, step, message)
 
             await self._backend.create_session(
-                session_id, components, on_progress=on_progress, image=state_image
+                self._bid(session_id), components, on_progress=on_progress, image=state_image
             )
 
-            info = self._sessions.get(session_id)
-            if info:
+            if session_id in self._sessions:
+                info = self._sessions[session_id]
                 info["running"] = True
                 info["boot_time_ms"] = int((time.time() - t0) * 1000)
-            self.start_log_stream(session_id)
-            self._finish_boot_stream(session_id)
-            logger.info("Session %s boot complete (%dms)", session_id[:8], int((time.time() - t0) * 1000))
+                self.start_log_stream(session_id)
+                self._finish_boot_stream(session_id)
+                logger.info("Session %s boot complete (%dms)", session_id[:8], int((time.time() - t0) * 1000))
+            else:
+                # Session was destroyed mid-boot — don't touch the dead dict,
+                # don't start a log stream, don't emit 'ready', don't log.
+                logger.debug("Session %s destroyed mid-boot — skipping boot-complete finalisation", session_id[:8])
         except Exception as e:
             logger.error("Session boot failed for %s: %s", session_id[:8], e)
             self._finish_boot_stream(session_id, str(e))
             self._sessions.pop(session_id, None)
             try:
-                await self._backend.destroy_session(session_id)
+                await self._backend.destroy_session(self._bid(session_id))
             except Exception:
                 pass
             raise
@@ -490,7 +522,7 @@ class SessionManager:
 
         # Try to start if stopped — this is the common case
         try:
-            running = await self._backend.ensure_running(session_id)
+            running = await self._backend.ensure_running(self._bid(session_id))
             if running:
                 return True
         except Exception as e:
@@ -527,9 +559,23 @@ class SessionManager:
         if not reg:
             raise ValueError(f'Component "{component}" not found in component_registry.json')
 
+        # Single-container scenarios: the "added" service is baked into the next
+        # state's image (supervisord, localhost) — it is NOT a separate machine.
+        # Adding it = transition the single machine to the component's advances_to
+        # state (reboots with the new state image, which has the service enabled).
+        if spec.get("single_container"):
+            advances_to = reg.get("advances_to", "")
+            if not advances_to:
+                raise ValueError(
+                    f'Single-container component "{component}" has no advances_to state'
+                )
+            await self.transition_state(session_id, advances_to)
+            return {'component': component, 'status': 'running',
+                    'opens_file': reg.get('opens_file', '')}
+
         # Build ComponentSpec and boot via backend (Fly: new machine; Docker: supervisorctl)
         comp_spec = self._build_component_spec(session_id, component, spec)
-        await self._backend.add_component(session_id, comp_spec)
+        await self._backend.add_component(self._bid(session_id), comp_spec)
 
         if component not in info['running_components']:
             info['running_components'].append(component)
@@ -540,13 +586,13 @@ class SessionManager:
         env_template = reg.get('app_env_template', '')
         if env_key and env_template:
             # Get direct IP (Fly: raw IPv6 in brackets, Docker: None -> use hostname)
-            comp_ip = await self._backend.get_component_ip(session_id, component)
+            comp_ip = await self._backend.get_component_ip(self._bid(session_id), component)
             if comp_ip:
                 hostname_placeholder = f'{{{component}_hostname}}'
                 env_value = env_template.replace(hostname_placeholder, comp_ip)
             else:
                 env_value = self._interpolate(env_template, session_id)
-            await self._backend.inject_env(session_id, 'app', {env_key: env_value})
+            await self._backend.inject_env(self._bid(session_id), 'app', {env_key: env_value})
             logger.info('Injected %s=%s into app for session %s', env_key, env_value, session_id[:8])
 
         # Advance session state if the component registry specifies a target state
@@ -582,7 +628,7 @@ class SessionManager:
         if not self._backend:
             raise RuntimeError("No backend loaded")
 
-        await self._backend.remove_component(session_id, component)
+        await self._backend.remove_component(self._bid(session_id), component)
         info["running_components"] = [c for c in info["running_components"] if c != component]
 
         reg = self._registry.get(component)
@@ -632,10 +678,16 @@ class SessionManager:
         if reg:
             env_key = reg.get("app_env_key")
             if env_key:
-                await self._backend.inject_env(session_id, "app", {}, env_removals=[env_key])
+                await self._backend.inject_env(self._bid(session_id), "app", {}, env_removals=[env_key])
 
     async def transition_state(self, session_id: str, new_state: str) -> dict:
-        """Transition to a new state by destroying + recreating the session container."""
+        """Transition to a new state -- boot-before-destroy, never lose the old state.
+
+        The new state is booted under a temporary backend session id.  Only once
+        the new container is confirmed healthy is the old one destroyed and the
+        mapping updated.  If the new boot fails the old state is preserved
+        (log stream + k6 restarted) and an error is returned.
+        """
         info = self._sessions.get(session_id)
         if not info:
             raise ValueError(f"Session {session_id} not found")
@@ -650,66 +702,151 @@ class SessionManager:
 
         new_spec = _load_json(spec_path)
         t0 = time.time()
+        temp_sid = f"{session_id}_next"
 
-        # Save old k6 state before destroying
+        # ---- save old k6 state -------------------------------------------------
         prev_display_vus = info.get("display_vus", 0)
         old_k6 = info.get("k6_process")
         if old_k6 and old_k6.returncode is None:
             try:
                 old_k6.terminate()
-                await old_k6.wait()
+                try:
+                    await asyncio.wait_for(old_k6.wait(), timeout=5.0)
+                except asyncio.TimeoutError:
+                    old_k6.kill()
             except Exception:
                 pass
         info["k6_process"] = None
         info["actual_vus"] = 0
         info["display_vus"] = 0
 
-        # Stop old log stream before container goes away
+        # ---- stop log stream on old container ---------------------------------
         self.stop_log_stream(session_id)
 
-        # Destroy old session container
-        try:
-            await self._backend.destroy_session(session_id)
-        except Exception as e:
-            logger.warning("Error destroying old session %s: %s", session_id[:8], e)
+        # ---- boot new state under temporary session id --------------------------
+        # Create a minimal tracking entry so _boot_session can emit boot progress
+        self._sessions[temp_sid] = {
+            "session_id": temp_sid,
+            "scenario": scenario,
+            "state": new_state,
+            "created_at": time.time(),
+            "created_dt": datetime.now(),
+            "running": False,
+            "boot_status": "booting",
+            "boot_step": "starting",
+            "boot_message": "Booting new state",
+            "boot_time_ms": 0,
+            "k6_process": None,
+            "k6_running": False,
+            "last_heartbeat": time.time(),
+            "ws_connections": 0,
+            "ws_ever_connected": False,
+            "actual_vus": 0,
+            "display_vus": 0,
+            "running_components": list(new_spec["components"]["running"]),
+            "addable_components": new_spec["components"].get("addable", []),
+            "required_to_advance": new_spec["components"].get("required_to_advance", []),
+        }
+        self._start_boot_stream(temp_sid)
+        self._emit_boot(temp_sid, "starting", "Booting new state container")
 
-        # Build new state image and create new container
-        self._start_boot_stream(session_id)
-        self._emit_boot(session_id, "starting", "Transitioning to new state")
         t_boot = time.time()
         try:
-            await self._boot_session(session_id, scenario, new_state, new_spec, t_boot)
+            await self._boot_session(temp_sid, scenario, new_state, new_spec, t_boot)
+        except Exception as boot_err:
+            # _boot_session already cleaned up temp_sid's container and boot stream
+            # (see its exception handler).  The temp tracking entry is also removed.
+            logger.error(
+                "Transition %s -> %s FAILED (new boot): %s -- old state %s PRESERVED",
+                old_state, new_state, boot_err, old_state,
+            )
+
+            # ---- restore old state -----------------------------------------------
+            self.start_log_stream(session_id)
+            if prev_display_vus > 0:
+                await self.start_traffic(session_id, prev_display_vus)
+            raise RuntimeError(f"State transition failed: {boot_err}")
+
+        # ---- new container healthy -- swap ----------------------------------------
+        # Stop the log stream that _boot_session started for temp_sid
+        self.stop_log_stream(temp_sid)
+
+        # Resolve the old backend id before we change the mapping
+        old_bid = self._bid(session_id)
+
+        # Set the mapping so all future backend calls target the new container
+        self._backend_ids[session_id] = temp_sid
+
+        # Destroy old container
+        try:
+            await self._backend.destroy_session(old_bid)
         except Exception as e:
-            logger.error("Failed to create new session for state %s: %s", new_state, e)
-            raise RuntimeError(f"State transition failed: {e}")
-        self._cleanup_boot_stream(session_id)
+            logger.warning(
+                "Error destroying old session %s during transition %s -> %s: %s",
+                session_id[:8], old_state, new_state, e,
+            )
 
-        # Update session state
-        info["state"] = new_state
-        info["running_components"] = list(new_spec["components"]["running"])
-        info["addable_components"] = new_spec["components"].get("addable", [])
-        info["required_to_advance"] = new_spec["components"].get("required_to_advance", [])
+        # Transfer relevant data from temp tracking to the real session entry
+        self._sessions.pop(temp_sid, None)
+        info.update({
+            "state": new_state,
+            "running": True,
+            "running_components": list(new_spec["components"]["running"]),
+            "addable_components": new_spec["components"].get("addable", []),
+            "required_to_advance": new_spec["components"].get("required_to_advance", []),
+            "boot_time_ms": int((time.time() - t0) * 1000),
+        })
 
+        # Clean up temp boot-stream data
+        self._cleanup_boot_stream(temp_sid)
+
+        # Start log stream for the real session id -- resolves to new container via _bid
         self.start_log_stream(session_id)
 
         elapsed_ms = int((time.time() - t0) * 1000)
-        logger.info("Transition complete (%dms): %s → %s", elapsed_ms, old_state, new_state)
+        logger.info(
+            "Transition complete (%dms): %s -> %s (old_bid=%s, new_bid=%s)",
+            elapsed_ms, old_state, new_state, old_bid[:8], temp_sid[:8],
+        )
 
-        # Restart traffic at previous level
+        # ---- restart traffic on new container -----------------------------------
         if prev_display_vus > 0:
             await self.start_traffic(session_id, prev_display_vus)
 
         return self.get_session_info(session_id)
 
     async def destroy_session(self, session_id: str) -> None:
-        """Stop all containers, remove network, clean up."""
+        """Stop all containers, remove network, clean up.
+
+        Cancels and awaits any in-flight boot task BEFORE popping the session
+        from _sessions.  This prevents a race where the boot callback writes
+        info['running'] = True into a dead dict that has already been popped.
+
+        Also cleans up any _backend_ids mapping so transitioned sessions are
+        fully torn down (including the temp container).
+        """
         self.stop_log_stream(session_id)
+
+        # 1. Cancel and await the boot task so it cannot mutate _sessions
+        #    concurrently after we pop the entry below.
         boot_task = self._boot_tasks.pop(session_id, None)
         if boot_task and not boot_task.done():
             boot_task.cancel()
+            try:
+                await boot_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.debug("Boot task for %s raised during cancellation", session_id[:8])
+
+        # 2. Clean up remaining boot-stream artefacts.
         self._cleanup_boot_stream(session_id)
+
+        # 3. NOW it is safe to remove the session dict.
         info = self._sessions.pop(session_id, None)
         if not info:
+            # Even if no session tracking, clean up any stale backend mapping
+            self._backend_ids.pop(session_id, None)
             return
 
         # Cancel k6 reader
@@ -722,17 +859,28 @@ class SessionManager:
         if k6 and k6.returncode is None:
             try:
                 k6.terminate()
-                await k6.wait()
+                try:
+                    await asyncio.wait_for(k6.wait(), timeout=5.0)
+                except asyncio.TimeoutError:
+                    k6.kill()
             except Exception:
                 pass
 
+        # Resolve actual backend id and clean up any temp tracking from transition
+        backend_sid = self._backend_ids.pop(session_id, session_id)
+        # Also clean up any leftover temp-session tracking
+        temp_sid = f"{session_id}_next"
+        self._sessions.pop(temp_sid, None)
+        self._cleanup_boot_stream(temp_sid)
+        self.stop_log_stream(temp_sid)
+
         if self._backend:
             try:
-                await self._backend.destroy_session(session_id)
+                await self._backend.destroy_session(backend_sid)
             except SessionBackendError as e:
                 logger.warning("Error destroying session %s: %s", session_id, e)
 
-        logger.info("Destroyed session %s", session_id)
+        logger.info("Destroyed session %s (backend_sid=%s)", session_id, backend_sid[:8])
 
     # ------------------------------------------------------------------
     # Accessors
@@ -874,7 +1022,15 @@ class SessionManager:
         if not info:
             # Re-create and re-boot
             await self.create_session(entry["scenario"], entry["state"], session_id)
-            await self.wait_for_boot(session_id)
+            try:
+                await self.wait_for_boot(session_id)
+            except Exception:
+                logger.error(
+                    "Resume session %s boot failed — destroying partial session",
+                    session_id[:8],
+                )
+                await self.destroy_session(session_id)
+                raise
             info = self._sessions[session_id]
 
             # Boot any additional components from saved list
@@ -964,7 +1120,7 @@ class SessionManager:
                 if tail_failures < MAX_TAIL_FAILURES:
                     try:
                         check = await self._backend.exec_in_component(
-                            session_id, 'app',
+                            self._bid(session_id), 'app',
                             ['sh', '-c',
                              'if [ -f /var/log/supervisor/app.log ]; then echo /var/log/supervisor/app.log; '
                              'elif [ -f /var/log/app/app.log ]; then echo /var/log/app/app.log; '
@@ -988,7 +1144,7 @@ class SessionManager:
                 # --- pick stream source ------------------------------------
                 if use_tail and log_path:
                     stream_handle = await self._backend.exec_in_component(
-                        session_id, 'app',
+                        self._bid(session_id), 'app',
                         ['tail', '-F', log_path],
                         tty=False,
                     )
@@ -1010,7 +1166,7 @@ class SessionManager:
                             "Log stream for %s: tail -F failed %d times, switching to native stream_logs",
                             session_id[:8], tail_failures,
                         )
-                    stream = self._backend.stream_logs(session_id, 'app')
+                    stream = self._backend.stream_logs(self._bid(session_id), 'app')
 
                 retry_delay = 1.0
 
@@ -1056,14 +1212,14 @@ class SessionManager:
         display_vus = virtual_users
         estimated_rps = actual_vus * RPS_PER_VU
 
-        # --- Fly path: delegate to FlyBackend.set_k6_vus (k6 runs as Fly Machine) ---
-        if hasattr(self._backend, "set_k6_vus"):
+        # --- Backend-managed k6 path (Fly: shared k6 orchestrator as a Machine) ---
+        try:
             if virtual_users == 0:
                 info["actual_vus"] = 0
                 info["display_vus"] = 0
                 info["k6_running"] = False
                 try:
-                    await self._backend.set_k6_vus(session_id, 0, "", {})
+                    await self._backend.set_k6_vus(self._bid(session_id), 0, "", {})
                 except Exception as e:
                     logger.warning("set_k6_vus(0) failed: %s", e)
                 return {"ok": True, "actual_vus": 0, "display_vus": 0, "estimated_rps": 0}
@@ -1089,7 +1245,7 @@ class SessionManager:
             env_overrides: dict = {"HOT_KEY": hot_key} if hot_key else {}
 
             try:
-                await self._backend.set_k6_vus(session_id, estimated_rps, script_b64, env_overrides)
+                await self._backend.set_k6_vus(self._bid(session_id), estimated_rps, script_b64, env_overrides)
                 info["actual_vus"] = actual_vus
                 info["display_vus"] = display_vus
                 info["k6_running"] = True
@@ -1103,13 +1259,18 @@ class SessionManager:
             except Exception as e:
                 logger.error("set_k6_vus failed: %s", e)
                 return {"ok": False, "error": str(e)}
+        except NotImplementedError:
+            pass  # Backend doesn't manage k6 — fall through to subprocess path
 
         # --- Docker/subprocess path ---
         old_proc = info.get("k6_process")
         if old_proc and old_proc.returncode is None:
             try:
                 old_proc.terminate()
-                await old_proc.wait()
+                try:
+                    await asyncio.wait_for(old_proc.wait(), timeout=5.0)
+                except asyncio.TimeoutError:
+                    old_proc.kill()
             except Exception:
                 pass
         info["k6_process"] = None
@@ -1126,11 +1287,25 @@ class SessionManager:
         if not script.exists():
             return {"ok": False, "error": f"k6 script not found: {script}"}
 
+        # Read HOT_KEY from failure_spec.json (needed by url_shortener/state3_hotkey)
+        try:
+            spec_data = _load_json(self._spec_path(scenario, state))
+            hot_key = (
+                spec_data.get("machine_config", {})
+                .get("app", {})
+                .get("environment", {})
+                .get("HOT_KEY", "")
+            )
+        except Exception:
+            hot_key = ""
+
         app_port = await self.get_container_port(session_id, "app", 8080)
         env = os.environ.copy()
         env["K6_RPS"] = str(actual_vus * RPS_PER_VU)
         if app_port:
             env["TARGET_URL"] = f"http://localhost:{app_port}"
+        if hot_key:
+            env["HOT_KEY"] = hot_key
 
         k6_log_path = f"/tmp/sc_{session_id[:8]}_k6.log"
         try:
@@ -1185,7 +1360,7 @@ class SessionManager:
         if not self._backend:
             return None
         try:
-            return await self._backend.get_container_port(session_id, component, internal_port)
+            return await self._backend.get_container_port(self._bid(session_id), component, internal_port)
         except SessionBackendError:
             return None
 

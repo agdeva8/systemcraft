@@ -261,6 +261,170 @@ Large blob handling is a pattern that appears in almost every system design inte
 
 In interviews, demonstrate that you understand both the performance benefits and the complexity trade-offs. Show you know when to use direct uploads (anything over 10MB) and when not to (small files, compliance requirements). Lastly, don't forget the state synchronization challenges. This is where many candidates stumble.
 
+## SystemCraft: Presigned URLs for Direct Upload
+
+Presigned URLs move file upload traffic off your application servers entirely. Instead of: client → app server → blob storage, the flow becomes: client requests permission from app server, app server generates a time-limited signed URL, client uploads directly to blob storage.
+
+### Why It Matters
+
+App servers have finite bandwidth, memory, and CPU. A 100MB file upload ties up a request thread for seconds. At 100 concurrent uploads, that's 10GB of data flowing through your server. With presigned URLs, the app server only handles a tiny metadata request (< 1KB). The heavy byte transfer happens between client and blob storage, which is designed for it.
+
+### SystemCraft Demo
+
+In the **Blob Store scenario (state0_baseline)**, the system starts without presigned URLs:
+
+- **State 0 (direct upload through app)**: Files are received by the app server and forwarded to storage. At 50 concurrent 10MB uploads, the app server memory and bandwidth saturate. p99 latency exceeds 2 seconds. Upload timeouts climb past 5%.
+
+The student diagnoses this by observing:
+- High app server network I/O (bytes flowing through app)
+- High app server memory (buffered file data)
+- Slow response times on concurrent uploads
+
+### Expected Failure Signals (State 0)
+
+| Signal | Expected Value | What It Means |
+|--------|---------------|---------------|
+| `app_network_bytes_in` | Very high | File data flowing through app |
+| `app_memory_usage_mb` | Above baseline | File data buffered in memory |
+| `upload_latency_p99_ms` | > 2000ms | Server is the bottleneck |
+| `upload_error_rate_pct` | > 5% | Timeouts on large files |
+
+### Diagnostic Commands
+
+```bash
+# Check app server network I/O
+docker stats <app_container>
+
+# Check file upload endpoint latency distribution
+curl -s http://localhost:8000/metrics | grep upload_latency
+
+# Check for timeouts in app logs
+docker exec <container> grep "timeout\|ConnectionReset" /var/log/app/app.log
+```
+
+### Fix Path
+
+Advance to **state1_presigned_url**: the app generates an S3 presigned URL, returns it to the client, and the client uploads directly. The app server never touches file bytes. This reduces app server network I/O to near zero for uploads.
+
+## SystemCraft: Multipart Upload for Large Files
+
+For files larger than 5MB, S3 (and equivalent blob stores) requires multipart upload: the file is split into parts, each uploaded independently, then assembled server-side. This enables resumable uploads and parallel transfer.
+
+### Why Multipart Matters
+
+A 500MB video on a typical 10 Mbps upload connection takes ~7 minutes. If the connection drops at 95%, the entire upload must restart. With multipart upload (split into, say, 10 parts of 50MB each), only the failed part needs re-uploading. At 95% completion, that's 1/10th the re-upload cost.
+
+### SystemCraft Demo
+
+In the **Blob Store scenario (state1_presigned_url)**, the presigned URL approach works well for small files (< 10MB) but large files expose the single-part upload weakness:
+
+- A k6 script simulates uploading a 100MB file
+- The connection drops randomly mid-upload
+- Without multipart, the upload restarts from 0 bytes
+- Upload completion rate drops significantly
+
+The student upgrades to **state2_multipart**: generate presigned URLs for each part, upload parts in parallel (4 concurrent), track progress, and call the completion API to assemble.
+
+### Expected Failure Signals (Large Uploads)
+
+| Signal | Expected Value | What It Means |
+|--------|---------------|---------------|
+| `upload_restart_rate` | > 10% (state1) | Single-part uploads restarting |
+| `upload_completion_rate_pct` | < 90% (state1) | Large files failing before completion |
+| `multipart_upload_parts` | > 0 (state2) | Multipart being used |
+| `upload_completion_rate_pct` | > 99% (state2) | Resumable uploads succeeding |
+
+### Diagnostic Commands
+
+```bash
+# Check multipart upload state (in LocalStack/S3)
+aws --endpoint-url=http://localhost:4566 s3api list-multipart-uploads --bucket uploads
+
+# Check uploaded parts for an active multipart upload
+aws --endpoint-url=http://localhost:4566 s3api list-parts \
+  --bucket uploads \
+  --key "uploads/user42/video.mp4" \
+  --upload-id <upload_id>
+
+# Count incomplete multipart uploads (wasted storage)
+aws --endpoint-url=http://localhost:4566 s3api list-multipart-uploads --bucket uploads \
+  | jq '.Uploads | length'
+```
+
+### Fix Path
+
+1. **Set part size**: 5-10MB per part; smaller parts = more parallelism but more API calls
+2. **Set concurrency**: 3-4 parallel part uploads is a good default
+3. **Add lifecycle rules**: auto-delete incomplete multipart uploads after 24 hours to avoid storage waste
+
+## SystemCraft: CDN Caching and Origin Protection
+
+A CDN caches blob content at edge locations close to users. This reduces latency from 200ms (cross-continent to origin) to < 10ms (nearby edge). Origin protection ensures the CDN itself doesn't become a vector for cache-bypass attacks that overwhelm your origin storage.
+
+### CDN Caching Flow
+
+1. Client requests `d123.cloudfront.net/uploads/photo.jpg`
+2. Edge location checks its cache: hit? return immediately. Miss? fetch from origin (S3)
+3. Origin returns the file; edge caches it with configured TTL
+4. Subsequent requests from that region hit the edge cache
+
+### Origin Protection
+
+Without protection, an attacker can force cache misses by requesting unique URLs (e.g., appending random query params), bypassing the CDN and hitting S3 directly. This can cause:
+- S3 costs from excessive GET requests
+- Origin overload if the attack scales
+
+Protection mechanisms:
+- **Signed URLs**: CDN validates a signature before serving; unsigned requests are rejected at the edge
+- **Signed cookies**: grant access to a set of files without per-URL signing
+- **Origin shield**: an additional caching layer between edge and origin that absorbs cache misses
+
+### SystemCraft Demo
+
+In the **Blob Store scenario (state2_cdn)**, the CDN caching layer is added. The student observes:
+
+- Cache hit ratio on frequently accessed files: 90%+
+- Origin request rate drops proportionally
+- Download latency drops from 200ms to < 10ms for cached files
+
+The failure mode: when a popular file's cache TTL expires simultaneously across all edge locations, all edge servers request the file from origin at the same time -- a cache stampede. The origin experiences a traffic spike equal to the number of edge locations.
+
+### Expected Failure Signals
+
+| Signal | Expected Value | What It Means |
+|--------|---------------|---------------|
+| `cdn_cache_hit_ratio` | > 85% | Most requests served from edge |
+| `cdn_origin_requests_per_sec` | Low (misses only) | CDN protecting origin |
+| `download_latency_p99_ms` | < 50ms (cached), < 200ms (miss) | Geographic proximity |
+| `origin_load_spike_at_ttl_expiry` | observed | Cache stampede on TTL expiry |
+
+### Diagnostic Commands
+
+```bash
+# Check CDN cache hit ratio (CloudFront metrics)
+aws cloudfront get-distribution --id <distribution_id> | jq '.Distribution.DistributionConfig'
+
+# Check S3 origin request rate
+aws --endpoint-url=http://localhost:4566 cloudwatch get-metric-statistics \
+  --namespace AWS/S3 --metric-name NumberOfGetRequests \
+  --dimensions Name=BucketName,Value=uploads
+
+# Simulate cache-bypass attack: request many unique query params
+for i in $(seq 1 100); do
+  curl -s -o /dev/null -w "%{http_code}\n" "http://localhost:8000/download/photo.jpg?cachebuster=$i" &
+done
+# Check if rate limiting or origin protection blocks these
+
+# Check file TTL on CDN edge
+curl -I "http://cdn-localhost/uploads/photo.jpg" | grep -i "cache-control\|x-cache"
+```
+
+### Fix Path
+
+1. **Stagger cache TTLs**: add jitter to TTL values so edge caches don't expire simultaneously
+2. **Origin shield**: add regional cache layer that absorbs concurrent origin requests
+3. **Signed URLs**: require cryptographic signature to serve content, rejecting unauthorized cache-bypass attempts
+
 ###### Test Your Knowledge
 
 Take a quick 15 question quiz to test what you've learned.

@@ -1,0 +1,32 @@
+{
+  "state": "state2_index_refresh_lag",
+  "description": "Elasticsearch with 60s refresh interval. Newly posted jobs are indexed into ES but NOT searchable until the next periodic refresh. Users experience stale search results — recently created jobs are invisible in search. Inverted index exists but is a stale snapshot.",
+  "single_container": true,
+  "components": {
+    "running": ["elasticsearch", "postgres", "app"],
+    "addable": [],
+    "required_to_advance": []
+  },
+  "machine_config": {
+    "app": {
+      "image": "sc/search-state2_index_refresh_lag:latest",
+      "memory_mb": 3072,
+      "nano_cpus": 2500000000,
+      "environment": {
+        "SEARCH_MODE": "elasticsearch_stale",
+        "DATABASE_URL": "postgresql://postgres@localhost:5432/analytics",
+        "DB_POOL_SIZE": "20",
+        "PG_MAX_CONNECTIONS": "100",
+        "ES_REFRESH_INTERVAL": "60s",
+        "ELASTICSEARCH_URL": "http://localhost:9200"
+      }
+    }
+  },
+  "failure_thresholds": {
+    "latency_p99_ms_lt": 50,
+    "error_rate_pct_eq": 0,
+    "es_index_refresh_interval_eq": "60s",
+    "search_count_gt": 100
+  },
+  "note": "ES refresh_interval=60s means the in-memory inverted index is synced to disk and made searchable only once per minute. New documents written to the translog are visible to GET by ID but NOT to search. The fix: POST /control/refresh-interval {\"interval\": \"1s\"} reduces lag to near-real-time. Or user can POST /control/force-refresh for an immediate refresh. The key learning: inverted index refresh trades latency for throughput — less frequent refreshes give better indexing throughput but stale search results."
+}

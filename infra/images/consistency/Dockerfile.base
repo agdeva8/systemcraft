@@ -1,0 +1,53 @@
+FROM python:3.11-slim-bookworm AS base
+
+# Install postgres 15, supervisord, and dev tools
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+    zsh \
+    vim nano less tree jq wget git lsof net-tools dnsutils iputils-ping htop \
+    zsh-syntax-highlighting zsh-autosuggestions \
+    postgresql-15 postgresql-client-15 \
+    supervisor \
+    libpq-dev \
+    curl procps ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /var/log/supervisor /etc/supervisor/conf.d \
+    && rm -rf /var/lib/postgresql/15/main \
+    && chsh -s /usr/bin/zsh root
+
+# Python deps (shared across all states)
+COPY infra/scenarios/consistency/app/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt \
+    && pip install --no-cache-dir websockets
+
+# App source
+COPY infra/scenarios/consistency/app /app
+WORKDIR /app
+
+# Expose ports: 8080 (app), 5432 (postgres), 8765 (term_service)
+EXPOSE 8080 5432 8765
+
+# Copy supervisord config
+COPY infra/images/consistency/supervisord.conf /etc/supervisor/supervisord.conf
+
+# Copy in-container PTY bridge
+COPY infra/images/consistency/term_service.py /term_service.py
+
+# Copy init script and config files
+COPY infra/images/consistency/init.sh /init.sh
+COPY infra/images/consistency/preinit-postgres.sh /preinit-postgres.sh
+COPY infra/images/consistency/.psqlrc /root/.psqlrc
+# Create .zshrc inline (aliases for bank transfer diagnostics)
+RUN printf '%s\n' \
+    'export EDITOR=vim' \
+    'alias ls="ls --color=auto"' \
+    'alias ll="ls -lah --color=auto"' \
+    'alias logs="tail -f /var/log/supervisor/app.log"' \
+    'alias pglogs="tail -f /var/log/supervisor/postgres.log"' \
+    'alias pgconn="psql -U postgres -d consistency"' \
+    'alias accounts="psql -U postgres -d consistency -c \"SELECT id, balance, updated_at FROM accounts ORDER BY id;\""' \
+    'alias total="psql -U postgres -d consistency -c \"SELECT SUM(balance) AS total_balance FROM accounts;\""' \
+    'alias locks="psql -U postgres -d consistency -c \"SELECT pid, state, wait_event_type, left(query,80) FROM pg_stat_activity WHERE state IS NOT NULL AND pid != pg_backend_pid();\""' \
+    > /root/.zshrc
+RUN chmod +x /init.sh /preinit-postgres.sh
+
+ENTRYPOINT ["/init.sh"]

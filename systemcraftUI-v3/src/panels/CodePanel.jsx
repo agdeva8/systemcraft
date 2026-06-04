@@ -230,7 +230,7 @@ function FileTree({ tree, activeFile, onSelect, applied }) {
 }
 
 export default function CodePanel({ onApply, onContextChange, onAiOpen }) {
-  const { sessionId, appReady, manifest, lastComponentAdded, onClearLastComponentAdded } = useContext(SessionCtx)
+  const { sessionId, appReady, manifest, lastComponentAdded, onClearLastComponentAdded, currentState } = useContext(SessionCtx)
   const [activeFile, setActiveFile] = useState('')
   const [componentBanner, setComponentBanner] = useState(null)
   const [applied, setApplied] = useState(false)
@@ -274,6 +274,16 @@ export default function CodePanel({ onApply, onContextChange, onAiOpen }) {
       setOpenTabs([first.path])
     }
   }, [manifest?.code_files])
+
+  // Reset applied flag when currentState (tier) changes, so TODO highlights reappear
+  useEffect(() => {
+    setApplied(false)
+    setFileContents({})
+    setTodoLines({})
+    setTodoIndex(0)
+    setReloadState(null)
+    fileTreeInitRef.current = false
+  }, [currentState])
 
   // Fetch file content when activeFile changes and we haven't loaded it yet
   useEffect(() => {

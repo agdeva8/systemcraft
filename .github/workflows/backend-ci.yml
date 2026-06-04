@@ -1,0 +1,132 @@
+name: Backend CI
+
+on:
+  pull_request:
+    paths:
+      - 'backend/**'
+      - 'infra/**'
+      - '.github/workflows/backend-ci.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'backend/**'
+      - 'infra/**'
+      - '.github/workflows/backend-ci.yml'
+
+concurrency:
+  group: backend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract-tests:
+    name: Contract Tests (${{ matrix.backend-type }})
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        backend-type: [docker]
+        # Fly contract tests run as a separate job that's conditionally active.
+        # docker: always runs (local Docker engine is available on the runner)
+        # fly:    runs only when the FLY_API_TOKEN secret is available
+    timeout-minutes: 20
+
+    env:
+      PYTHONUNBUFFERED: 1
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r backend/requirements.txt
+          pip install pytest pytest-asyncio pytest-timeout
+
+      - name: Verify Docker daemon
+        run: docker info --format 'Docker {{.ServerVersion}} OK'
+
+      - name: Run Docker contract tests
+        if: matrix.backend-type == 'docker'
+        working-directory: backend
+        run: |
+          pytest tests/test_session_backend_contract.py -v -k "not test_fly_" \
+            --timeout=300 \
+            --tb=short
+
+  fly-contract-tests:
+    name: Fly Contract Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    env:
+      PYTHONUNBUFFERED: 1
+      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+      FLY_ORG: ${{ secrets.FLY_ORG || 'personal' }}
+      FLY_REGION: iad
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify FLY_API_TOKEN is set
+        run: |
+          if [ -z "${{ secrets.FLY_API_TOKEN }}" ]; then
+            echo "FLY_API_TOKEN secret is not configured for this repository."
+            echo ""
+            echo "##### Required Secret #####"
+            echo "Add the following secret to this repository (Settings > Secrets and variables > Actions):"
+            echo ""
+            echo "  Name:  FLY_API_TOKEN"
+            echo "  Value: <your Fly.io API token from https://fly.io/user/personal_access_tokens>"
+            echo ""
+            echo "Optional:"
+            echo "  Name:  FLY_ORG"
+            echo "  Value: <your Fly organization slug, defaults to 'personal'>"
+            echo ""
+            echo "Without this secret, Fly-specific contract tests will be skipped."
+            echo "The token must have permissions: Read & Write to Machines API."
+            echo ""
+            echo "Skipping Fly contract tests with exit code 0 (non-fatal)."
+            exit 0
+          fi
+
+      - name: Set up Python 3.11
+        if: env.FLY_API_TOKEN != ''
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install dependencies
+        if: env.FLY_API_TOKEN != ''
+        run: |
+          pip install --upgrade pip
+          pip install -r backend/requirements.txt
+          pip install pytest pytest-asyncio pytest-timeout
+
+      - name: Run Fly-specific contract tests
+        if: env.FLY_API_TOKEN != ''
+        working-directory: backend
+        run: |
+          pytest tests/test_session_backend_contract.py -v \
+            -k "test_fly_" \
+            --timeout=300 \
+            --tb=long \
+            --color=yes
+
+      - name: Notify skipped (no token)
+        if: env.FLY_API_TOKEN == ''
+        run: |
+          echo "::notice title=Fly Contract Tests Skipped::"
+          echo "FLY_API_TOKEN secret is not configured."
+          echo "Set up the secret as documented in .github/workflows/backend-ci.yml"
+          echo "to enable Fly-specific contract tests in CI."

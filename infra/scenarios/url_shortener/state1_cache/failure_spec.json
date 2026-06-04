@@ -1,6 +1,7 @@
 {
   "state": "state1_cache",
   "description": "Redis cache-aside added. DB pool shrunk to 5. Cache hit ratio >88% keeps DB load low. Fixed CACHE_TTL=300 will cause all keys to expire simultaneously at t=4min, seeding the thundering herd.",
+  "single_container": true,
   "components": {
     "running": ["postgres", "app", "redis"],
     "addable": [],

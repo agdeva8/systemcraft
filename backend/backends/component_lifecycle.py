@@ -11,7 +11,8 @@ Lifecycle spec shape (all keys optional):
         "pre_commands":  [ argv, ... ],          # run before start (e.g. init/format)
         "start":         ["service", ...],       # supervisorctl start
         "health_wait":   {"cmd": argv, "expect": str, "timeout": float,
-                          "interval": float, "error": str},
+                          "interval": float, "cmd_timeout": float (optional, default 30s),
+                          "error": str},
         "post_commands": [ argv, ... ],          # run after healthy (e.g. create topic)
         "env_set":       {KEY: VALUE, ...},      # rewrite /etc/app_env
         "env_unset":     [KEY, ...],
@@ -30,9 +31,12 @@ import json
 # ── Reusable shell snippets (kept here so they stay readable, not JSON-escaped) ──
 
 _KAFKA_KRAFT_FORMAT = """mkdir -p /var/lib/kafka/data
-KAFKA_CLUSTER_ID=$(/opt/kafka/bin/kafka-storage.sh random-uuid)
-echo "Generated Kafka cluster ID: $KAFKA_CLUSTER_ID"
-cat > /opt/kafka/config/kraft/server.properties << 'EOFKAFKA'
+if test -f /var/lib/kafka/data/meta.properties; then
+    echo ALREADY_FORMATTED
+else
+    KAFKA_CLUSTER_ID=$(/opt/kafka/bin/kafka-storage.sh random-uuid)
+    echo "Generated Kafka cluster ID: $KAFKA_CLUSTER_ID"
+    cat > /opt/kafka/config/kraft/server.properties << 'EOFKAFKA'
 process.roles=broker,controller
 node.id=1
 controller.quorum.voters=1@localhost:9093
@@ -46,8 +50,9 @@ offsets.topic.replication.factor=1
 transaction.state.log.replication.factor=1
 transaction.state.log.min.isr=1
 EOFKAFKA
-/opt/kafka/bin/kafka-storage.sh format -t "$KAFKA_CLUSTER_ID" -c /opt/kafka/config/kraft/server.properties
-echo "Kafka storage formatted"
+    /opt/kafka/bin/kafka-storage.sh format -t "$KAFKA_CLUSTER_ID" -c /opt/kafka/config/kraft/server.properties
+    echo "Kafka storage formatted"
+fi
 """
 
 _KAFKA_PORT_CHECK = (
@@ -78,6 +83,7 @@ LIFECYCLE: dict[str, dict] = {
                 "expect": "OK",
                 "timeout": 120.0,
                 "interval": 2.0,
+                "cmd_timeout": 120.0,
                 "error": "kafka broker did not reach port 9092 within 120s",
             },
             "post_commands": [[

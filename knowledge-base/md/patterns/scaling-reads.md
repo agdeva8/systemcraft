@@ -391,6 +391,90 @@ The path to success follows a clear progression: optimize within your database f
 
 In interviews, demonstrate that you understand both the performance benefits and the operational complexity of each approach. Show that you know when to use aggressive caching for content that rarely changes and when to lean on read replicas for data that needs to stay fresh.
 
+## SystemCraft: Fan-Out on Write vs. Fan-Out on Read
+
+Fan-out is the problem of distributing one piece of content to many consumers. In a social network: when a celebrity with 10,000 followers posts, how do those 10,000 followers see it in their feed? Two fundamental strategies exist, and choosing between them is one of the most important architectural decisions for any social or notification system.
+
+### Fan-Out on Write (Push)
+
+At write time, the post is pre-computed into every follower's feed. A single post from a user with 1,000 followers creates 1,000 rows in a `feed_entries` table.
+
+**Pros**: Reads are fast (simple SELECT from feed_entries WHERE user_id = X). No joins needed at read time.
+**Cons**: Write amplification. A celebrity's post creates millions of feed rows in one transaction. The DB connection holding that transaction becomes a bottleneck.
+
+### Fan-Out on Read (Pull)
+
+At read time, the feed is assembled by joining the `follows` table (who do I follow?) with the `posts` table (what did they post recently?).
+
+**Pros**: Writes are fast. A post is just one INSERT. No write amplification.
+**Cons**: Reads are expensive. Every feed load requires joining across multiple tables, especially painful for users who follow many people.
+
+### The Hybrid Approach
+
+Production systems (Twitter, Instagram, LinkedIn) use a hybrid: fan-out on write for active users (fast reads where they matter most) and fan-out on read for inactive/celebrity users (avoiding the million-row insert problem).
+
+### SystemCraft Demo
+
+In the **News Feed / Fan-out scenario**, three states demonstrate the trade-off:
+
+**State 0 (fan-out on write)**: Each post from "celebrity_user" (user_id=1, ~1000 followers) inserts 1000 rows into `feed_entries`. With `DB_POOL_SIZE=10` and `FANOUT_HOLD_DELAY_MS=20` (simulating per-row write cost), concurrent posts exhaust the connection pool. Write amplification averages > 100x. Feed reads are fast (< 10ms) because data is pre-computed.
+
+**State 1 (fan-out on read)**: Posts are single-row inserts (no amplification). But feed reads now join `follows → posts` with `FEED_READ_DELAY_MS=30` per read. Users following 1000 people experience read latency > 150ms at concurrency. The bottleneck shifts from writes to reads.
+
+**State 2 (hybrid with Redis)**: Fan-out on write to both Postgres and Redis. Redis cached feeds have `FEED_CACHE_TTL=30s`. Cache hits are sub-millisecond. Cache misses fall back to PG. Write amplification still exists but is offset by faster reads. The eventual consistency window (30s TTL) is the remaining trade-off.
+
+### Expected Failure Signals (State 0 - Fan-out on Write)
+
+| Signal | Expected Value | What It Means |
+|--------|---------------|---------------|
+| `write_amplification_avg` | > 100x | Each post creates 100+ feed_entries rows |
+| `db_connections_waiting` | > 0 | Pool contention from long-running write txns |
+| `latency_p99_ms` | > 200ms | Write transactions taking too long |
+| `error_rate_pct` | > 1% | Pool timeouts |
+| `feed_read_latency_ms` | < 10ms | Reads are fast (pre-computed) |
+
+### Expected Failure Signals (State 1 - Fan-out on Read)
+
+| Signal | Expected Value | What It Means |
+|--------|---------------|---------------|
+| `write_amplification_avg` | ~1x | Each post is one INSERT |
+| `feed_read_latency_avg_ms` | > 150ms | Expensive join at read time |
+| `latency_p99_ms` (reads) | > 300ms | Read path is the bottleneck |
+| `error_rate_pct` | > 0.5% | Read timeouts under concurrency |
+
+### Diagnostic Commands
+
+```bash
+# Check write amplification (rows per post)
+# In Postgres:
+SELECT post_id, count(*) AS feed_rows
+FROM feed_entries
+GROUP BY post_id
+ORDER BY feed_rows DESC LIMIT 5;
+
+# Trace a feed read in state1 (fan-out on read)
+# In Postgres terminal:
+EXPLAIN ANALYZE
+SELECT p.* FROM posts p
+JOIN follows f ON p.user_id = f.followed_id
+WHERE f.follower_id = 42
+ORDER BY p.created_at DESC LIMIT 20;
+
+# Check Redis hit ratio (state2)
+redis-cli INFO stats | grep keyspace_hits
+redis-cli INFO stats | grep keyspace_misses
+
+# Check feed cache TTL
+redis-cli TTL "feed:user:42"
+```
+
+### Fix Path
+
+Choose your fan-out strategy based on user characteristics:
+- **Celebrity users** (many followers): fan-out on read to avoid write amplification
+- **Regular users** (few followers): fan-out on write for fast reads
+- **Hybrid**: pre-compute into Redis cache with a TTL, falling back to fan-out-on-read at cache expiry
+
 ###### Test Your Knowledge
 
 Take a quick 15 question quiz to test what you've learned.

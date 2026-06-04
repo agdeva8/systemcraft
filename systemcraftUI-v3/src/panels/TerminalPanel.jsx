@@ -63,7 +63,7 @@ function ConnectionStatus({ status }) {
   )
 }
 
-function useTerminalWs(sessionId, service, containerRef, active, canConnect) {
+function useTerminalWs(sessionId, service, containerRef, active, canConnect, onOutput) {
   const termRef = useRef(null)
   const fitRef = useRef(null)
   const wsRef = useRef(null)
@@ -73,6 +73,13 @@ function useTerminalWs(sessionId, service, containerRef, active, canConnect) {
   const retriesRef = useRef(0)
   const connectGenRef = useRef(0)
   const [connStatus, setConnStatus] = useState(null)
+
+  // Keep a ref to the latest onOutput so the ws.onmessage handler
+  // (captured at connect time) always calls the current callback.
+  const onOutputRef = useRef(onOutput)
+  useEffect(() => { onOutputRef.current = onOutput }, [onOutput])
+
+  const outputTimerRef = useRef(null)
 
   const connectWs = useCallback(() => {
     if (!termRef.current || !sessionId || !canConnect || closingRef.current) return
@@ -122,6 +129,33 @@ function useTerminalWs(sessionId, service, containerRef, active, canConnect) {
       setConnStatus(null)
       const data = e.data instanceof ArrayBuffer ? new Uint8Array(e.data) : e.data
       termRef.current?.write(data)
+
+      // Debounce terminal context extraction for AI panel
+      if (onOutputRef.current) {
+        clearTimeout(outputTimerRef.current)
+        outputTimerRef.current = setTimeout(() => {
+          const term = termRef.current
+          if (!term) return
+          try {
+            const buffer = term.buffer.active
+            const totalRows = buffer.length
+            const maxLines = 100
+            const startRow = Math.max(0, totalRows - maxLines)
+            const lines = []
+            for (let i = startRow; i < totalRows; i++) {
+              const line = buffer.getLine(i)
+              if (line) {
+                const text = line.translateToString()
+                // Only include non-empty lines to keep context dense
+                if (text.trim()) lines.push(text)
+              }
+            }
+            if (lines.length > 0) {
+              onOutputRef.current({ output: lines.join('\n'), service })
+            }
+          } catch {}
+        }, 400)
+      }
     }
 
     ws.onclose = (e) => {
@@ -230,6 +264,7 @@ function useTerminalWs(sessionId, service, containerRef, active, canConnect) {
       closingRef.current = true
       connectGenRef.current++
       clearTimeout(retryRef.current)
+      clearTimeout(outputTimerRef.current)
       if (wsRef.current) {
         try { wsRef.current.onclose = null; wsRef.current.onmessage = null; wsRef.current.onerror = null; wsRef.current.close() } catch {}
       }
@@ -241,9 +276,9 @@ function useTerminalWs(sessionId, service, containerRef, active, canConnect) {
   return { termRef, connStatus }
 }
 
-function TerminalTab({ sessionId, service, active, canConnect }) {
+function TerminalTab({ sessionId, service, active, canConnect, onOutput }) {
   const containerRef = useRef(null)
-  const { connStatus } = useTerminalWs(sessionId, service, containerRef, active, canConnect)
+  const { connStatus } = useTerminalWs(sessionId, service, containerRef, active, canConnect, onOutput)
 
   return (
     <div
@@ -266,7 +301,7 @@ function TerminalTab({ sessionId, service, active, canConnect }) {
 }
 
 export default function TerminalPanel() {
-  const { sessionId, manifest, terminalsReady, bootComplete } = useContext(SessionCtx)
+  const { sessionId, manifest, terminalsReady, bootComplete, onTerminalContextChange } = useContext(SessionCtx)
 
   // Derive terminal tabs from manifest; always include 'logs' as a pseudo-tab
   const terminalNames = manifest?.terminals || []
@@ -346,6 +381,7 @@ export default function TerminalPanel() {
               service={t.id}
               active={activeTab === t.id}
               canConnect={terminalsReady && bootComplete}
+              onOutput={activeTab === t.id ? onTerminalContextChange : undefined}
             />
           ) : t.id === 'logs' ? (
             <div key={t.id} className="h-full" style={{ display: activeTab === t.id ? 'block' : 'none' }}>

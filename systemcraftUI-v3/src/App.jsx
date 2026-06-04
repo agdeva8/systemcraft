@@ -1,8 +1,10 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { BrowserRouter, Routes, Route, useNavigate, useParams, useLocation } from 'react-router-dom'
 import { C } from './theme'
+import ErrorBoundary from './components/ErrorBoundary'
 import ThemeToggle from './components/ThemeToggle'
 import Landing from './components/Landing'
+import ConceptBootPage from './components/ConceptBootPage'
 import Session from './components/Session'
 import Scorecard from './components/Scorecard'
 import { getUserTag, getUsername } from './lib/user'
@@ -109,6 +111,7 @@ function ConceptRoute({ catalog }) {
   const [bootPhase, setBootPhase] = useState('booting')
   const [bootProgress, setBootProgress] = useState(null)
   const [bootCancelled, setBootCancelled] = useState(false)
+  const [launched, setLaunched] = useState(false)
   const [toast, setToast] = useState(null)
   const bootingRef = useRef(false)
   const userTag = useRef(getUserTag()).current
@@ -136,7 +139,7 @@ function ConceptRoute({ catalog }) {
     setBootPhase('booting')
 
     const runBoot = async () => {
-      const lastSessionId = localStorage.getItem('sc_last_' + slug)
+      const lastSessionId = localStorage.getItem('sc_last_concept_' + slug)
       let wasDeadSession = false
 
       // Try to resume the last session for this concept
@@ -186,7 +189,7 @@ function ConceptRoute({ catalog }) {
         }
 
         // Persist to localStorage
-        localStorage.setItem('sc_last_' + slug, s.session_id)
+        localStorage.setItem('sc_last_concept_' + slug, s.session_id)
 
         setLiveSessionId(s.session_id)
         liveSessionIdRef.current = s.session_id
@@ -270,7 +273,7 @@ function ConceptRoute({ catalog }) {
       liveSessionIdRef.current = null
     }
     // Clear localStorage entry — next boot creates fresh
-    localStorage.removeItem('sc_last_' + slug)
+    localStorage.removeItem('sc_last_concept_' + slug)
     bootingRef.current = false
     setBootCancelled(false)
     setLiveSessionId(null)
@@ -280,12 +283,41 @@ function ConceptRoute({ catalog }) {
     setBootPhase('booting')
   }, [slug])
 
+  const handleLaunch = useCallback(() => {
+    setLaunched(true)
+  }, [])
+
   if (!catalog || (!concept && !sessionError)) return <LoadingScreen />
   if (!concept && sessionError) return (
     <div className="flex h-full items-center justify-center bg-bg0">
       <div className="font-mono text-[0.8125rem] text-crit">{sessionError}</div>
     </div>
   )
+
+  if (!launched) {
+    return (
+      <>
+        <ConceptBootPage
+          concept={concept}
+          sessionId={liveSessionId}
+          bootError={sessionError}
+          onRetry={handleRetry}
+          onLaunch={handleLaunch}
+          onBack={handleBack}
+        />
+        {toast && (
+          <div style={{
+            position: 'fixed', bottom: 16, left: '50%', transform: 'translateX(-50%)',
+            zIndex: 9999, background: '#1e2235', border: '1px solid #3a4060',
+            borderRadius: 8, padding: '8px 16px',
+            fontFamily: '"JetBrains Mono", monospace', fontSize: 11, color: '#aab4d0',
+          }}>
+            {toast}
+          </div>
+        )}
+      </>
+    )
+  }
 
   return (
     <>
@@ -324,6 +356,7 @@ function ScenarioRoute({ catalog }) {
   const navigate = useNavigate()
   const [view, setView] = useState(null)
   const [sessionLoading, setSessionLoading] = useState(true)
+  const [sessionError, setSessionError] = useState(null)
   const [bootProgress, setBootProgress] = useState(null)
   const creatingRef = useRef(false)
   const userTag = useRef(getUserTag()).current
@@ -347,10 +380,11 @@ function ScenarioRoute({ catalog }) {
         if (s.status === 'booting') {
           await waitForBoot(s.session_id, { onProgress: setBootProgress })
         }
-        localStorage.setItem('sc_last_' + scenario.target, s.session_id)
+        localStorage.setItem('sc_last_scenario_' + id, s.session_id)
         setView({ ...launchConcept, session_id: s.session_id })
         setSessionLoading(false)
-      } catch {
+      } catch (err) {
+        setSessionError(err.message || 'Session creation failed')
         setView({ ...launchConcept, session_id: null })
         creatingRef.current = false
         setSessionLoading(false)
@@ -370,6 +404,7 @@ function ScenarioRoute({ catalog }) {
       view={view}
       liveSessionId={view.session_id}
       sessionLoading={sessionLoading}
+      sessionError={sessionError}
       bootPhase="booting"
       bootProgress={bootProgress}
       onBack={handleBack}
@@ -383,7 +418,8 @@ function ScenarioRoute({ catalog }) {
 
 function ScorecardRoute() {
   const navigate = useNavigate()
-  return <Scorecard onBack={() => navigate('/')} />
+  const sessionId = typeof window !== 'undefined' ? sessionStorage.getItem('lastSessionId') || null : null
+  return <Scorecard sessionId={sessionId} onBack={() => navigate('/')} />
 }
 
 // ── Root App ──────────────────────────────────────────────────────────────────
@@ -407,13 +443,15 @@ function AppInner() {
     <div className="flex flex-col h-full overflow-hidden bg-bg0">
       <Header />
       <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
-        <Routes>
-          <Route path="/"              element={<LandingRoute catalog={catalog} />} />
-          <Route path="/concept/:slug" element={<ConceptRoute catalog={catalog} />} />
-          <Route path="/scenario/:id"  element={<ScenarioRoute catalog={catalog} />} />
-          <Route path="/scorecard"     element={<ScorecardRoute />} />
-          <Route path="*"              element={<LandingRoute catalog={catalog} />} />
-        </Routes>
+        <ErrorBoundary name="Routes">
+          <Routes>
+            <Route path="/"              element={<LandingRoute catalog={catalog} />} />
+            <Route path="/concept/:slug" element={<ConceptRoute catalog={catalog} />} />
+            <Route path="/scenario/:id"  element={<ScenarioRoute catalog={catalog} />} />
+            <Route path="/scorecard"     element={<ScorecardRoute />} />
+            <Route path="*"              element={<LandingRoute catalog={catalog} />} />
+          </Routes>
+        </ErrorBoundary>
       </div>
     </div>
   )

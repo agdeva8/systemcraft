@@ -206,18 +206,28 @@ class DockerBackend:
         session_id: str,
         cmd: list[str],
         tty: bool = False,
+        timeout: float = 30.0,
     ) -> str:
-        """Run a command in the session container and return stdout as string."""
+        """Run a command in the session container and return stdout as string.
+
+        Waits up to `timeout` seconds for each recv() chunk. Callers
+        dealing with slow commands (e.g. Kafka health checks) can pass
+        a higher timeout to avoid mid-stream truncation.
+        """
         try:
             handle = await self.exec_in_component(session_id, "session", cmd, tty=tty)
-            chunks = []
+            chunks: list[bytes] = []
             while True:
                 try:
-                    chunk = await asyncio.wait_for(handle.recv(), timeout=5.0)
+                    chunk = await asyncio.wait_for(handle.recv(), timeout=timeout)
                     if not chunk:
                         break
                     chunks.append(chunk)
                 except asyncio.TimeoutError:
+                    logger.debug(
+                        "exec cmd timeout after %.1fs in %s: %s",
+                        timeout, session_id[:8], cmd[0] if cmd else "?",
+                    )
                     break
             await handle.close()
             return b"".join(chunks).decode(errors="replace")
@@ -576,8 +586,9 @@ class DockerBackend:
         if hw:
             deadline = time.time() + hw.get("timeout", 60.0)
             interval = hw.get("interval", 2.0)
+            cmd_timeout = hw.get("cmd_timeout", 30.0)
             while time.time() < deadline:
-                out = await self._exec_cmd(session_id, hw["cmd"])
+                out = await self._exec_cmd(session_id, hw["cmd"], timeout=cmd_timeout)
                 if hw.get("expect", "") in out:
                     break
                 await asyncio.sleep(interval)
@@ -847,6 +858,20 @@ print('Updated /etc/app_env:', list(additions.keys()))
             except Exception:
                 pass
         return None
+
+    async def set_k6_vus(
+        self,
+        session_id: str,
+        rps: int,
+        script_b64: str,
+        env_overrides: Optional[dict[str, str]] = None,
+    ) -> None:
+        """DockerBackend does not manage k6 — the caller runs it via subprocess.
+
+        Raising NotImplementedError lets the caller (session_manager) fall
+        back to its local asyncio.create_subprocess_exec path.
+        """
+        raise NotImplementedError("DockerBackend does not manage k6 processes")
 
     async def get_component_ip(self, session_id: str, component: str) -> Optional[str]:
         return None  # Docker uses hostname routing

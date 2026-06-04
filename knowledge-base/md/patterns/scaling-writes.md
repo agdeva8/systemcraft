@@ -373,6 +373,113 @@ Finally, queues and load shedding are great tools when requirements allow for as
 
 The key insight is that write scaling is about **reducing throughput per component**. Whether you're spreading 10,000 writes across 10 shards, smoothing bursts through queues, or batching them into 100 bulk operations, you're applying the same principle: make each individual component handle manageable load.
 
+## SystemCraft: Async Write Queue (Write Decoupling)
+
+An async write queue decouples the request path from the database write path. Instead of writing directly to the database inside the HTTP request handler, the app pushes the write payload onto a Redis list or queue and returns immediately. A background worker drains the queue and performs batched database writes.
+
+### Why It Works
+
+The request thread is freed immediately, keeping p99 latency low and consistent. The database sees steady, batched writes from a small number of workers rather than bursty concurrent writes from hundreds of request handlers. This eliminates connection pool exhaustion as a failure mode.
+
+### SystemCraft Demo
+
+In the **Pastebin scenario (state1_async_queue)**, the app transitions from synchronous Postgres writes to an async Redis queue:
+
+- **State 0 (sync)**: Every `/paste` request opens a DB connection, performs the INSERT, and returns. Pool of 20 connections suffocates under concurrent requests. p99 latency spikes past 500ms, errors climb above 2%.
+- **State 1 (async)**: The `/paste` endpoint pushes the paste content onto a Redis list (`LPUSH`) and returns immediately. A single background worker thread polls the queue (`BRPOP`), accumulates batches of 20 pastes, and inserts them into Postgres in a single transaction. p99 latency drops below 50ms. Error rate hits zero.
+
+The DB pool shrinks from 20 to 5 connections -- not because total write volume decreased, but because a single worker writing in batches is more efficient than 200 request handlers competing for connections.
+
+### Expected Failure Signals
+
+| Signal | Expected Value | What It Means |
+|--------|---------------|---------------|
+| `latency_p99_ms` | < 50ms | Write accepted, return immediately |
+| `error_rate_pct` | 0% | No pool timeouts |
+| `queue_depth` | < 500 | Worker draining faster than producers fill |
+| `db_cpu_pct` | < 30% | Batched writes are efficient |
+
+### Diagnostic Commands
+
+```bash
+# Check Redis queue depth
+redis-cli LLEN pastebin:write_queue
+
+# Check worker batch processing rate
+redis-cli INFO stats | grep instantaneous_ops_per_sec
+
+# Check if worker is actively draining
+redis-cli CLIENT LIST | grep "brpop"
+
+# Connect to app container, check worker logs
+docker exec -it <container> cat /var/log/app/worker.log
+```
+
+### Fix Path
+
+If queue depth is growing (worker can't keep up):
+1. **Increase batch size**: `QUEUE_BATCH_SIZE` from 20 to 100
+2. **Decrease poll interval**: `QUEUE_POLL_INTERVAL_MS` from 50 to 10
+3. **Add more workers**: increase worker thread count (up to DB pool size)
+
+## SystemCraft: Backpressure and Load Shedding
+
+When a queue fills faster than it drains, the system needs backpressure: a mechanism to signal upstream producers to slow down, or to shed excess load before the system collapses.
+
+### Queue Depth as a Signal
+
+Queue depth is the canary. A growing queue means the consumer is falling behind. Without backpressure:
+1. Queue depth grows unboundedly
+2. Redis memory fills (OOM or swap)
+3. Writes are lost or system crashes
+4. Latency for queued items increases without bound
+
+With backpressure, when queue depth exceeds a threshold, the system either:
+- **Rejects new writes** with HTTP 503 (load shedding)
+- **Throttles producers** by returning HTTP 429 with a `Retry-After` header
+- **Falls back to sync writes** bypassing the queue entirely (degraded performance mode)
+
+### SystemCraft Demo
+
+In the **Pastebin scenario (state2_cassandra)**, the LSM compaction I/O spikes create a natural backpressure scenario. During compaction, the simulated Cassandra storage experiences 200-800ms write delays. The Redis queue buffers incoming writes during the spike, but if compaction takes too long:
+- Queue depth rises past the high-water mark (500)
+- The app rejects new writes with 503
+- Existing queued items continue processing
+- Once compaction completes, the worker drains the backlog
+
+This demonstrates the fundamental trade-off: backpressure protects the system from collapse at the cost of rejecting some requests.
+
+### Expected Failure Signals
+
+| Signal | Expected Value | What It Means |
+|--------|---------------|---------------|
+| `queue_depth` | Bounded (< 500) | Backpressure working |
+| `rate_limited_total` or `503_total` | > 0 | Load shedding active |
+| `error_rate_pct` | < 5% | Controlled rejection, not cascading failure |
+| `latency_p99_ms` | spikes during compaction | I/O contention |
+
+### Diagnostic Commands
+
+```bash
+# Monitor queue depth over time
+watch -n 1 'redis-cli LLEN pastebin:write_queue'
+
+# Check app for backpressure log messages
+docker exec <container> grep "backpressure\|503\|queue_full" /var/log/app/app.log
+
+# Force trigger backpressure by pausing the worker
+docker exec <container> kill -STOP $(pgrep -f worker)
+# Watch queue depth climb, then app should return 503s
+# Resume: docker exec <container> kill -CONT $(pgrep -f worker)
+```
+
+### Fix Path
+
+Configure backpressure thresholds:
+1. **Queue high-water mark**: reject at `QUEUE_MAX_DEPTH` (e.g., 500)
+2. **Graceful degradation**: fall back to sync writes if Redis is down
+3. **Circuit breaker**: after N consecutive rejections, stop enqueuing for a cooldown period
+
 ###### Test Your Knowledge
 
 Take a quick 15 question quiz to test what you've learned.

@@ -212,6 +212,168 @@ For an interview setting, the important thing is that you recognize potential ho
 
 Redis is a powerful, versatile, and simple tool you can use in system design interviews. Because Redis' capabilities are based on simple data structures, reasoning through the scaling implications of your decisions is straightforward: allowing you to go deep with your interviewer without needing to know a lot of details about Redis internals.
 
+## SystemCraft: Token Bucket Rate Limiting
+
+A token bucket rate limiter allows a fixed number of requests (tokens) per time window. Tokens are replenished at a steady rate. If tokens are exhausted, requests are rejected with HTTP 429. The bucket size determines the maximum burst capacity.
+
+### Redis Implementation
+
+The simplest Redis implementation uses `INCR` + `EXPIRE`:
+
+```
+-- Key: ratelimit:{client_id}:{window_ts}
+-- window_ts = floor(now_seconds / window_size)
+
+MULTI
+  INCR ratelimit:user42:1716937200
+  EXPIRE ratelimit:user42:1716937200 2
+EXEC
+
+-- If result > 50, reject with 429
+```
+
+### The Fixed-Window Weakness
+
+Fixed-window rate limiters have a boundary problem: a client sending 50 requests at `t=0.99s` and 50 at `t=1.01s` passes both windows, achieving 100 requests in a fraction of a second despite a 50/s limit.
+
+### SystemCraft Demo
+
+In the **Rate Limiting scenario (state1_token_bucket)**, the API gateway enforces 50 tokens/second per client using Redis `DECR` with per-window TTL. Six clients share 200 req/s, each averaging ~33 req/s -- well under the limit, so all requests pass.
+
+But when a single client exceeds the threshold, the fixed-window boundary becomes visible: the p99 latency chart shows requests passing in bursts at window edges. This is the intended weakness that motivates the student to upgrade to a sliding window in state2.
+
+### Expected Failure Signals
+
+| Signal | Expected Value | What It Means |
+|--------|---------------|---------------|
+| `rate_limited_429_total` | > 0 | Some requests are being rate-limited |
+| `latency_p99_ms` | < 50ms | Rejected requests return fast (no backend call) |
+| `error_rate_pct` | 0% | 429s are deliberate, not errors |
+| `backend_timeout_total` | 0 | Backend protected from overload |
+
+### Diagnostic Commands
+
+```bash
+# Check current token count for a client
+redis-cli GET "ratelimit:user42:*"
+
+# Run a load test targeting one client to trigger rate limiting
+# Watch 429s in the metrics panel
+
+# Check Redis keyspace to see active rate limit keys
+redis-cli DBSIZE
+redis-cli --scan --pattern "ratelimit:*"
+```
+
+## SystemCraft: Sliding Window Rate Limiting
+
+The sliding window algorithm fixes the fixed-window boundary problem by tracking individual request timestamps instead of bucketing into fixed intervals. "How many requests in the last 1 second?" is answered precisely.
+
+### Redis Sorted Set Implementation
+
+```
+-- Add current request timestamp
+ZADD ratelimit:user42 {now_ms} {now_ms}
+
+-- Remove entries older than the window
+ZREMRANGEBYSCORE ratelimit:user42 0 {now_ms - window_ms}
+
+-- Count remaining entries
+ZCARD ratelimit:user42
+
+-- If count > limit, reject; also remove the just-added entry
+```
+
+### The Race Condition
+
+This three-step sequence (ZADD + ZREMRANGEBYSCORE + ZCARD) is **not atomic**. Between steps, another instance can insert its own timestamp. Both requests see `ZCARD <= limit` and pass, causing the effective rate to exceed the limit under high concurrency.
+
+The fix is to wrap all three commands in a Lua script executed with `EVAL`, which guarantees atomic execution within Redis's single-threaded model.
+
+### SystemCraft Demo
+
+In the **Rate Limiting scenario (state2_sliding_window)**, the app uses Redis sorted sets with a 100-request limit over a 1000ms window. The timer-based cleanup removes expired timestamps before counting.
+
+At moderate concurrency, the sliding window works correctly and is more accurate than the fixed window. But as traffic climbs, the race condition emerges: multiple concurrent requests from the same client period see counts below the limit and all pass. The effective rate exceeds 100/s despite the limit.
+
+### Diagnostic Commands
+
+```bash
+# Check the sorted set for a client
+redis-cli ZRANGE "ratelimit:user42" 0 -1 WITHSCORES
+
+# Count current entries
+redis-cli ZCARD "ratelimit:user42"
+
+# Watch the race condition: run two concurrent curl loops against the same client
+for i in $(seq 1 20); do curl -s http://localhost:8000/ &; done
+# Check if the count exceeds the limit
+redis-cli ZCARD "ratelimit:user42"
+```
+
+### Fix Path
+
+Wrap the sorted set operations in an atomic Lua script:
+
+```lua
+-- Atomic sliding window check
+local key = KEYS[1]
+local now = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local limit = tonumber(ARGV[3])
+
+redis.call('ZREMRANGEBYSCORE', key, 0, now - window)
+local count = redis.call('ZCARD', key)
+
+if count < limit then
+    redis.call('ZADD', key, now, now)
+    redis.call('EXPIRE', key, math.ceil(window / 1000) + 1)
+    return 1  -- allowed
+end
+return 0  -- rate limited
+```
+
+## SystemCraft: Distributed Rate Limiting with Atomic Redis Operations
+
+When multiple application instances share a rate limit counter, the counter must live in a shared store (Redis). The challenge is that non-atomic read-check-write sequences create race conditions across instances.
+
+### The Distributed Race
+
+Consider two app instances enforcing a 100 req/s limit for a client:
+1. Instance A reads counter = 99, allows, increments to 100
+2. Instance B reads counter = 99 (before A writes), allows, increments to 100
+
+Both pass. Effective rate: 101. The read and write must be a single atomic operation.
+
+### Fix with Redis Atomicity
+
+Redis's single-threaded execution model means individual commands are atomic:
+- `INCR`/`DECR` are atomic (check-and-increment in one step)
+- `EVAL` runs an entire Lua script atomically
+- `MULTI`/`EXEC` batches commands atomically (but can't use intermediate results)
+
+For rate limiting, the solution is either:
+1. **Token bucket with DECR**: `DECR key` then check result. If result < 0, the bucket is empty -- `INCR` to undo and reject. The undo step is a race, but it errs on the side of rejecting (safe).
+2. **Lua script**: Encapsulate the entire check in `EVAL`, eliminating the undo step.
+
+### SystemCraft Demo
+
+In the **Rate Limiting scenario (state2_sliding_window)**, the race condition intensifies when multiple k6 virtual users hit the same client's rate limit simultaneously. Each virtual user simulates an independent app instance competing for the shared Redis counter. Without atomic Lua scripts, the effective rate limit drifts above the configured threshold.
+
+### Diagnostic Commands
+
+```bash
+# Test atomicity: run concurrent INCR from multiple terminals
+redis-cli --eval ratelimit_check.lua ratelimit:user42 , 100 1000
+
+# Monitor race condition rate
+redis-cli MONITOR | grep "ratelimit:user42"
+```
+
+### Fix Path
+
+Use `EVAL` to execute a Lua script that checks and updates atomically. The script is the canonical fix for distributed rate limiting with Redis.
+
 ###### Test Your Knowledge
 
 Take a quick 15 question quiz to test what you've learned.

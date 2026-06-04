@@ -807,6 +807,143 @@ Even if we're not using Elasticsearch, we can borrow a number of lessons from it
 
 - The importance of efficient data structures cannot be overstated. Elasticsearch's use of specialized data structures like skip lists and finite state transducers for its inverted index shows how tailored data structures can dramatically improve performance for specific use cases. Always consider the access patterns of your data when choosing or designing data structures.
 
+## SystemCraft: Inverted Index for Job Search
+
+An inverted index maps each unique term to the list of documents containing it. This is what makes full-text search fast: instead of scanning every document to find matches ("grep over all rows"), you look up the term in the inverted index and retrieve only the relevant documents.
+
+### How It Works
+
+For a job board with 100,000 postings, searching for "python developer" without an inverted index requires scanning all 100,000 documents. With an inverted index:
+
+```
+"python"  → [doc1, doc5, doc42, doc87, ...]
+"developer" → [doc5, doc23, doc87, doc99, ...]
+```
+
+Intersection: doc5, doc87 -- found in O(1) instead of O(n).
+
+### SystemCraft Demo
+
+In the **Job Search scenario (state0_baseline)**, the system uses Elasticsearch as a secondary index alongside Postgres. Job postings are indexed with mappings for `title`, `description`, `skills`, and `location`. Searches hit Elasticsearch for relevance-ranked results, then fetch full job details from Postgres.
+
+At scale, the inverted index enables sub-100ms search response times even across hundreds of thousands of job postings. The trade-off is that newly posted jobs are not immediately searchable -- Elasticsearch refreshes its segments every 1 second by default, creating an index refresh lag.
+
+### Expected Failure Signals
+
+| Signal | Expected Value | What It Means |
+|--------|---------------|---------------|
+| `search_latency_p99_ms` | < 100ms | Inverted index serving queries efficiently |
+| `search_hit_count` | > 0 | Index contains terms for common queries |
+| `index_size_bytes` | grows linearly | Documents are being indexed |
+| `index_refresh_lag_ms` | 0-1000ms | Writes visible within default refresh interval |
+
+### Diagnostic Commands
+
+```bash
+# Check Elasticsearch index stats
+curl -s http://localhost:9200/jobs/_stats | jq '._all.primaries'
+
+# See the inverted index terms (top 10)
+curl -s http://localhost:9200/jobs/_termvectors/1?fields=description | jq
+
+# Search latency analysis
+curl -s "http://localhost:9200/jobs/_search?pretty" -H 'Content-Type: application/json' -d '{
+  "query": {"match": {"title": "python"}},
+  "profile": true
+}' | jq '.profile'
+```
+
+## SystemCraft: Relevance Scoring (TF-IDF / BM25)
+
+Relevance scoring determines the order of search results. Elasticsearch uses the **BM25** algorithm (a successor to TF-IDF) by default. The key factors:
+
+- **Term Frequency (TF)**: How often does the query term appear in the document? More = higher score, but with diminishing returns (BM25 saturates TF).
+- **Inverse Document Frequency (IDF)**: How rare is the term across all documents? Rarer terms carry more signal.
+- **Field Length Norm**: Shorter fields that match are favored over longer fields.
+
+### Why Good Scoring Matters
+
+If a user searches for "senior backend engineer," a posting that contains all three words in the title should rank higher than one that contains only "engineer" buried in the description. Without proper scoring, the most relevant results get buried.
+
+### SystemCraft Demo
+
+In the **Job Search scenario (state1_scoring)**, the search results are ranked by BM25. But the default scoring doesn't account for:
+- **Field boosting**: "python" in the `skills` field should count more than in the `description` field
+- **Recency**: newer postings should rank higher than stale ones
+- **Exact phrase matching**: "senior engineer" as a phrase should outrank documents containing both words separately
+
+The failure mode: a search for "python developer" returns a 2-year-old entry-level posting above a fresh senior-level posting because BM25 alone cannot weigh recency or job level.
+
+### Diagnostic Commands
+
+```bash
+# Search with explain to see scoring details
+curl -s "http://localhost:9200/jobs/_search?pretty" -H 'Content-Type: application/json' -d '{
+  "query": {"match": {"title": "python developer"}},
+  "explain": true
+}' | jq '.hits.hits[] | {_id: ._id, _score: ._score}'
+
+# Test with field boosting
+curl -s "http://localhost:9200/jobs/_search?pretty" -H 'Content-Type: application/json' -d '{
+  "query": {
+    "multi_match": {
+      "query": "python developer",
+      "fields": ["title^3", "skills^2", "description"]
+    }
+  }
+}' | jq '.hits.hits[] | {_id: ._id, _score: ._score}'
+```
+
+### Fix Path
+
+Improve relevance by:
+1. **Field boosting**: weight `title` and `skills` higher than `description`
+2. **Function score query**: decay older postings linearly over time
+3. **Exact phrase boost**: add a `match_phrase` clause with higher weight
+
+## SystemCraft: Index Refresh Lag and Shard Routing
+
+Elasticsearch writes are not immediately searchable. New documents are buffered in memory, then periodically flushed to a Lucene segment (a process called "refresh"). The default refresh interval is 1 second.
+
+### Why Lag Exists
+
+Elasticsearch segments are immutable. Each new document creates a new segment. The refresh operation makes new segments visible to search. Without a refresh, searches operate on the last committed segment and do not see the new data.
+
+This is an intentional design choice: batching writes into segments improves write throughput. Making every individual write immediately searchable would require a segment per document, destroying performance.
+
+### Shard Routing
+
+Elasticsearch routes documents to shards using: `shard = hash(document_id) % num_primary_shards`. Uneven routing can create hot shards -- one shard receiving disproportionate writes, causing:
+- That shard's refresh to lag behind others
+- Uneven resource utilization
+- Slower searches that must wait for the slowest shard
+
+### SystemCraft Demo
+
+In the **Job Search scenario (state2_shard_routing)**, the default shard routing by document ID causes uneven distribution when certain employers (identified by `employer_id`) post jobs at high volume. The shard holding that employer's postings receives disproportionate writes, and searches that include that shard experience higher latency because the coordinating node must wait for the slowest shard response.
+
+### Diagnostic Commands
+
+```bash
+# Check per-shard doc counts
+curl -s http://localhost:9200/_cat/shards/jobs?v
+
+# Check refresh lag
+curl -s http://localhost:9200/jobs/_stats/refresh | jq '._all.primaries.refresh'
+
+# Check per-shard search latency
+curl -s "http://localhost:9200/jobs/_search?pretty" -H 'Content-Type: application/json' -d '{
+  "query": {"match_all": {}},
+  "profile": true
+}' | jq '.profile.shards[] | {id: .id, avg_time_ms: (.searches[].query[].time_in_nanos / 1e6)}'
+```
+
+### Fix Path
+
+1. **Reduce refresh interval**: Set `refresh_interval: 500ms` for more frequent refreshes (trade-off: more segment merges, higher I/O)
+2. **Custom routing**: Route by `employer_id` instead of document ID to distribute write volume more evenly across shards
+3. **Add replicas**: Read from replica shards to reduce contention on primaries during indexing
+
 ## References
 
 - Full Text Search over Postgres: Elasticsearch vs. Alternatives

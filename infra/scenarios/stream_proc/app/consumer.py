@@ -32,6 +32,27 @@ KAFKA_CONSUMERS = int(os.getenv("KAFKA_CONSUMERS", "1"))
 BATCH_SIZE = 200
 BATCH_TIMEOUT_S = 0.2
 
+# ── At-least-once demo mode ────────────────────────────────────────────────
+# When enabled, the analytics consumer pool deliberately crashes one worker
+# after processing CONSUMER_CRASH_EVERY_N messages — BEFORE committing the
+# offset.  On restart the worker re-reads uncommitted messages from Kafka and
+# writes them again → duplicate event_counts rows → demonstrates at-least-once
+# delivery semantics.
+ENABLE_AT_LEAST_ONCE_DEMO = os.getenv("ENABLE_AT_LEAST_ONCE_DEMO", "false").lower() in ("true", "1", "yes")
+CONSUMER_CRASH_EVERY_N = int(os.getenv("CONSUMER_CRASH_EVERY_N", "500"))
+
+# Tracking counters (thread-safe)
+_at_least_once_crash_count = 0
+_at_least_once_crash_lock = threading.Lock()
+_at_least_once_duplicate_msgs = 0
+_at_least_once_duplicate_lock = threading.Lock()
+
+# Per-worker state: tracks whether the worker just restarted from a crash
+_worker_was_crashed: dict[int, bool] = {}
+_worker_was_crashed_lock = threading.Lock()
+_worker_msg_count: dict[int, int] = {}
+_worker_msg_count_lock = threading.Lock()
+
 # ---------------------------------------------------------------------------
 # Analytics consumer pool (group 'analytics')
 # ---------------------------------------------------------------------------
@@ -123,10 +144,19 @@ def _collect_batch(c: Consumer, consumer_index: int) -> list:
 
 
 def _worker_loop(worker_index: int, stop_event: threading.Event, worker_dict: dict) -> None:
-    """Main consumer loop for one analytics worker thread — batched writes."""
+    """Main consumer loop for one analytics worker thread — batched writes.
+
+    In at-least-once demo mode, the worker deliberately crashes after
+    CONSUMER_CRASH_EVERY_N messages, BEFORE committing the offset.  When it
+    restarts, it re-reads uncommitted messages and writes duplicates to
+    Postgres — demonstrating at-least-once delivery semantics."""
     backoff = 1.0
     max_backoff = 30.0
     my_consumer = None
+
+    # Track per-worker processed count for at-least-once crash logic
+    _per_worker_processed = 0
+    _first_batch_after_restart = False
 
     while not stop_event.is_set():
         try:
@@ -135,6 +165,17 @@ def _worker_loop(worker_index: int, stop_event: threading.Event, worker_dict: di
             worker_dict["consumer"] = c
             c.subscribe(["events"])
             log.info("Consumer %d subscribed to topic 'events'", worker_index)
+
+            # ── At-least-once demo: detect restart-after-crash ───────────
+            if ENABLE_AT_LEAST_ONCE_DEMO:
+                with _worker_was_crashed_lock:
+                    if _worker_was_crashed.get(worker_index, False):
+                        _first_batch_after_restart = True
+                        _worker_was_crashed[worker_index] = False
+                        log.info("Consumer %d reconnected after crash — next batch will be duplicates",
+                                 worker_index)
+                with _worker_msg_count_lock:
+                    _per_worker_processed = _worker_msg_count.pop(worker_index, 0)
 
             batch_count = 0
             while not stop_event.is_set():
@@ -149,6 +190,43 @@ def _worker_loop(worker_index: int, stop_event: threading.Event, worker_dict: di
                     m.record_consumed(payload)
 
                 _batch_upsert(counts)
+
+                # ── At-least-once demo: track duplicates on restart ───
+                if ENABLE_AT_LEAST_ONCE_DEMO and _first_batch_after_restart:
+                    _first_batch_after_restart = False
+                    dup_count = len(batch)
+                    with _at_least_once_duplicate_lock:
+                        _at_least_once_duplicate_msgs += dup_count
+                    m.at_least_once_duplicate_msgs_total = _at_least_once_duplicate_msgs
+                    log.warning(
+                        "AT-LEAST-ONCE DEMO: Consumer %d re-processed %d duplicate messages "
+                        "(at-least-once delivery — offset was not committed before crash)",
+                        worker_index, dup_count,
+                    )
+
+                # ── At-least-once demo: crash before commit ──────────
+                if ENABLE_AT_LEAST_ONCE_DEMO:
+                    _per_worker_processed += len(batch)
+                    if _per_worker_processed >= CONSUMER_CRASH_EVERY_N:
+                        with _at_least_once_crash_lock:
+                            _at_least_once_crash_count += 1
+                            current_crash = _at_least_once_crash_count
+                        m.at_least_once_crash_total = _at_least_once_crash_count
+                        with _worker_was_crashed_lock:
+                            _worker_was_crashed[worker_index] = True
+                        with _worker_msg_count_lock:
+                            _worker_msg_count[worker_index] = _per_worker_processed
+                        # Save batch size for duplicate count on restart
+                        _pending_batch_size = len(batch)
+                        log.warning(
+                            "AT-LEAST-ONCE DEMO: Consumer %d crashing after %d messages "
+                            "(crash #%d, batch of %d msgs — offset NOT committed)",
+                            worker_index, _per_worker_processed, current_crash, _pending_batch_size,
+                        )
+                        raise RuntimeError(
+                            f"Simulated consumer crash after {_per_worker_processed} messages "
+                            f"(offset NOT committed — messages will be replayed)"
+                        )
 
                 last_msg = batch[-1][0]
                 c.commit(message=last_msg)
@@ -284,6 +362,24 @@ def stop_consumers():
     time.sleep(0.5)
     with _workers_lock:
         _workers[:] = []
+
+
+# ---------------------------------------------------------------------------
+# At-least-once demo stats accessor
+# ---------------------------------------------------------------------------
+
+def get_at_least_once_stats() -> dict:
+    """Return at-least-once demo counters for /metrics and /health endpoints."""
+    with _at_least_once_crash_lock:
+        crashes = _at_least_once_crash_count
+    with _at_least_once_duplicate_lock:
+        duplicates = _at_least_once_duplicate_msgs
+    return {
+        "enabled": ENABLE_AT_LEAST_ONCE_DEMO,
+        "crash_every_n": CONSUMER_CRASH_EVERY_N,
+        "crash_count": crashes,
+        "duplicate_msgs": duplicates,
+    }
 
 
 # ---------------------------------------------------------------------------

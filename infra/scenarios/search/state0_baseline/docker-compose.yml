@@ -1,0 +1,32 @@
+version: "3.9"
+
+# ── State 0: Postgres Full-Table Scan ─────────────────────────────────────
+# Job Board search without Elasticsearch. All searches hit Postgres via ILIKE
+# with leading wildcards → no btree index usage → sequential scan of 5000 rows.
+# DB pool = 10 connections, exhausts under ~150 concurrent search req/s.
+#
+# Boot: docker compose -p sc-test -f infra/scenarios/search/state0_baseline/docker-compose.yml up -d
+# Test: curl "http://localhost:8080/search?q=engineer"
+#       k6 run infra/scenarios/search/state0_baseline/k6_script.js
+# Tear: docker compose -p sc-test -f infra/scenarios/search/state0_baseline/docker-compose.yml down -v
+
+services:
+  session:
+    image: sc/search-state0_baseline:latest
+    container_name: sc-test-session
+    ports:
+      - "8080:8080"
+      - "5432"
+      - "8765"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 2048M
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 30s

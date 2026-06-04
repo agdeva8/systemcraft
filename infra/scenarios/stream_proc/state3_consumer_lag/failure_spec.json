@@ -1,0 +1,36 @@
+{
+  "state": "state3_consumer_lag",
+  "description": "Kafka consumer lag — 1 consumer assigned all 6 partitions cannot drain as fast as producers fill the topic. Lag accumulates monotonically; latency drifts up as the single consumer bottlenecks on serial batch writes.",
+  "single_container": true,
+  "components": {
+    "running": ["kafka", "postgres", "app"],
+    "addable": [],
+    "required_to_advance": []
+  },
+  "machine_config": {
+    "app": {
+      "image": "sc/stream_proc-state3_consumer_lag:latest",
+      "memory_mb": 2048,
+      "nano_cpus": 1500000000,
+      "environment": {
+        "INGEST_MODE": "async",
+        "ENABLE_KAFKA": "true",
+        "DATABASE_URL": "postgresql://postgres@localhost:5432/analytics",
+        "KAFKA_BOOTSTRAP": "localhost:9092",
+        "KAFKA_PARTITIONS": "6",
+        "KAFKA_CONSUMERS": "1",
+        "DB_POOL_SIZE": "20",
+        "PG_MAX_CONNECTIONS": "100"
+      }
+    }
+  },
+  "failure_thresholds": {
+    "kafka_consumer_lag_gt": 5000,
+    "kafka_partition_count_eq": 6,
+    "kafka_consumer_count_eq": 1,
+    "latency_p99_ms_gt": 30,
+    "error_rate_pct_lt": 1
+  },
+  "fix_action": "Scale consumers back to 6 via POST /control/consumers {\"count\": 6} — each consumer handles one partition, parallel batch writes restore drain rate, lag drops to ~0 within seconds.",
+  "note": "1 consumer must poll all 6 partitions, batch 200 msgs every 0.2s, and serial-write a PG transaction per batch. At high ingest rates the single serial PG path is the bottleneck — 6 consumers provide 6x parallel PG write throughput. The partitions count=6 confirms the topic is provisioned for parallelism; the consumers count=1 shows the under-provisioned drain side."
+}

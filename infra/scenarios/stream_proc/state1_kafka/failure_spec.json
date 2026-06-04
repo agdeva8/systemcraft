@@ -1,6 +1,7 @@
 {
   "state": "state1_kafka",
   "description": "Kafka added — async produce+consume decouples writes. 6 partitions, 6 consumers batch-write, lag drains to ~0.",
+  "single_container": true,
   "components": {
     "running": ["kafka", "postgres", "app"],
     "addable": [],

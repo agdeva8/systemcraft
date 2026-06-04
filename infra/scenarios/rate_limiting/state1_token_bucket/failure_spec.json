@@ -1,0 +1,32 @@
+{
+  "state": "state1_token_bucket",
+  "description": "Token bucket rate limiting via Redis atomic DECR. 50 tokens/sec/client, hard cutoff when depleted. Fixed-window boundary causes burst unfairness — the intended weakness students fix in state2.",
+  "single_container": true,
+  "components": {
+    "running": ["redis", "app"],
+    "addable": [],
+    "required_to_advance": []
+  },
+  "machine_config": {
+    "app": {
+      "image": "sc/rate_limiting-state1_token_bucket:latest",
+      "memory_mb": 1024,
+      "nano_cpus": 1000000000,
+      "environment": {
+        "RATE_LIMITER": "token_bucket",
+        "REDIS_URL": "redis://localhost:6379",
+        "TOKEN_BUCKET_SIZE": "50",
+        "TOKEN_BUCKET_WINDOW_S": "1",
+        "BACKEND_LATENCY_MS": "10",
+        "LOG_SAMPLE_RATE": "200"
+      }
+    }
+  },
+  "failure_thresholds": {
+    "latency_p99_ms_gt": 50,
+    "error_rate_pct_eq": 0,
+    "rate_limited_429_total_gt": 0,
+    "backend_timeout_total_eq": 0
+  },
+  "note": "Token bucket with 50 tokens/sec/client using Redis DECR + per-window TTL. At 200 req/s with 6 clients (~33 req/s each), requests are under the 50/s limit and all pass. At higher rates per client, hard cutoff triggers 429s. The fixed-window boundary (floor(now_s)) means a client sending 50 req at t=0.99s and 50 at t=1.01s passes both — burst > limit. This is the weakness the student discovers."
+}

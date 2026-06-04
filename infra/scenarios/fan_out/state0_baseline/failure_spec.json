@@ -1,0 +1,35 @@
+{
+  "state": "state0_baseline",
+  "description": "Fan-out on write — fast reads but high write amplification. Each post from a popular user inserts one row into feed_entries for every follower. DB pool (10 connections) exhausts under concurrent fan-out writes. FANOUT_HOLD_DELAY_MS=20 simulates per-row write cost.",
+  "single_container": true,
+  "components": {
+    "running": ["postgres", "app"],
+    "addable": ["redis"],
+    "required_to_advance": []
+  },
+  "machine_config": {
+    "app": {
+      "image": "sc/fan_out-state0_baseline:latest",
+      "memory_mb": 2048,
+      "nano_cpus": 1500000000,
+      "environment": {
+        "FANOUT_MODE": "write",
+        "ENABLE_REDIS": "false",
+        "DATABASE_URL": "postgresql://postgres:postgres@localhost:5432/fanout",
+        "DB_POOL_SIZE": "10",
+        "DB_MIN_POOL_SIZE": "5",
+        "PG_MAX_CONNECTIONS": "30",
+        "FANOUT_HOLD_DELAY_MS": "20",
+        "FEED_READ_DELAY_MS": "0"
+      }
+    }
+  },
+  "failure_thresholds": {
+    "db_connections_waiting_gt": 0,
+    "latency_p99_ms_gt": 200,
+    "write_amplification_avg_gt": 100,
+    "error_rate_pct_gt": 1
+  },
+  "fix_action": "Switch to fan-out on read (state1) or reduce pool contention by increasing DB_POOL_SIZE and removing FANOUT_HOLD_DELAY_MS. The fundamental tradeoff is write amplification vs read latency.",
+  "note": "Celebrity user (id=1) has ~1000 followers. Each post creates ~1000 feed_entries rows in one transaction. With pool=10, FANOUT_HOLD_DELAY_MS=20, and ~30+ concurrent posts targeting the celebrity user, the pool rapidly exhausts. Feed reads remain fast (< 10ms) because data is pre-computed."
+}

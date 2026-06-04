@@ -4,8 +4,8 @@ export const SHELVES = [
     sub: 'Read-path scaling — when one slow query melts the database',
     concepts: [
       { slug: 'cache-aside', title: 'Cache-Aside Pattern', desc: 'App misses cache → reads DB → writes back. The default read pattern.', tier: 'T1', stack: ['redis', 'postgres'], scenario: 'url_shortener', state: 'state0_baseline', vehicle: 'URL Shortener', enabled: true, disabledMsg: '' },
-      { slug: 'thundering-herd', title: 'Thundering Herd', desc: 'TTLs expire in lockstep. 500 requests slam Postgres at the same instant.', tier: 'T2', stack: ['redis', 'ttl-jitter'], scenario: 'url_shortener', state: 'state2_thundering_herd', vehicle: 'URL Shortener', enabled: false, disabledMsg: 'Coming soon' },
-      { slug: 'hot-key', title: 'Hot Key Problem', desc: 'One viral key gets 80% of traffic. Redis CPU saturates a single core.', tier: 'T3', stack: ['redis', 'l1-cache'], scenario: 'url_shortener', state: 'state3_hotkey', vehicle: 'URL Shortener', enabled: false, disabledMsg: 'Coming soon' },
+      { slug: 'thundering-herd', title: 'Thundering Herd', desc: 'TTLs expire in lockstep. 500 requests slam Postgres at the same instant.', tier: 'T2', stack: ['redis', 'ttl-jitter'], scenario: 'url_shortener', state: 'state2_thundering_herd', vehicle: 'URL Shortener', enabled: true, disabledMsg: '' },
+      { slug: 'hot-key', title: 'Hot Key Problem', desc: 'One viral key gets 80% of traffic. Redis CPU saturates a single core.', tier: 'T3', stack: ['redis', 'l1-cache'], scenario: 'url_shortener', state: 'state3_hotkey', vehicle: 'URL Shortener', enabled: true, disabledMsg: '' },
       { slug: 'connection-pool-exhaustion', title: 'Connection Pool Exhaustion', desc: 'max_connections saturated. Requests queue. CPU stays calm.', tier: 'T1', stack: ['postgres'], scenario: 'url_shortener', state: 'state0_baseline', vehicle: 'URL Shortener', enabled: false, disabledMsg: 'Coming soon' },
     ],
   },
@@ -32,7 +32,7 @@ export const SHELVES = [
     id: 'stream', title: 'Stream Processing',
     sub: 'Partitions, consumer groups, offset management.',
     concepts: [
-      { slug: 'kafka-partitions', title: 'Kafka Partitions', desc: 'Consumer groups divide partitions. Parallelism = partition count ceiling.', tier: 'T1', stack: ['kafka'], scenario: 'stream_proc', state: 'state0_baseline', vehicle: 'Analytics Pipeline', enabled: false, disabledMsg: 'Coming soon' },
+      { slug: 'kafka-partitions', title: 'Kafka Partitions', desc: 'Consumer groups divide partitions. Parallelism = partition count ceiling.', tier: 'T1', stack: ['kafka'], scenario: 'stream_proc', state: 'state0_baseline', vehicle: 'Analytics Pipeline', enabled: true, disabledMsg: '' },
       { slug: 'at-least-once-delivery', title: 'At-Least-Once Delivery', desc: 'Retries duplicate messages. Idempotency keys downstream.', tier: 'T2', stack: ['kafka'], scenario: 'stream_proc', state: 'state2_at_least_once', vehicle: 'Analytics Pipeline', enabled: false, disabledMsg: 'Coming soon' },
       { slug: 'offset-management', title: 'Consumer Lag', desc: 'Lag spikes during partition rebalance. Slow consumers fall behind.', tier: 'T3', stack: ['kafka'], scenario: 'stream_proc', state: 'state3_consumer_lag', vehicle: 'Analytics Pipeline', enabled: false, disabledMsg: 'Coming soon' },
     ],
@@ -71,7 +71,7 @@ export const SCENARIOS = [
   { num: '03', id: 'fan_out', name: 'Notifications / Twitter', vehicle: 'Fan-out trade-offs and eventual consistency', stack: ['postgres', 'redis'], states: 3, target: 'fan-out-on-write', enabled: false, disabledMsg: 'Coming soon' },
   { num: '04', id: 'rate_limiting', name: 'API Gateway', vehicle: 'Rate limiting — token bucket, sliding window, distributed', stack: ['redis'], states: 4, target: 'token-bucket', enabled: false, disabledMsg: 'Coming soon' },
   { num: '05', id: 'blob_store', name: 'S3-like Blob Store', vehicle: 'Storage at scale — presigned URLs, multipart, CDN', stack: ['s3', 'postgres'], states: 4, target: 'presigned-urls', enabled: false, disabledMsg: 'Coming soon' },
-  { num: '06', id: 'stream_proc', name: 'Analytics Pipeline', vehicle: 'Stream processing — Kafka partitions, consumers, offsets', stack: ['kafka', 'postgres'], states: 4, target: 'kafka-partitions', enabled: false, disabledMsg: 'Coming soon' },
+  { num: '06', id: 'stream_proc', name: 'Analytics Pipeline', vehicle: 'Stream processing — Kafka partitions, consumers, offsets', stack: ['kafka', 'postgres'], states: 2, target: 'kafka-partitions', enabled: true, disabledMsg: '' },
   { num: '07', id: 'search', name: 'Job Board', vehicle: 'Search — inverted index, BM25 scoring, shard routing', stack: ['elasticsearch', 'postgres'], states: 4, target: 'inverted-index', enabled: false, disabledMsg: 'Coming soon' },
   { num: '08', id: 'consistency', name: 'Bank Transfer', vehicle: 'Distributed consistency — 2PC, sagas, idempotency', stack: ['postgres'], states: 3, target: 'two-phase-commit', enabled: false, disabledMsg: 'Coming soon' },
 ]
@@ -108,8 +108,8 @@ export const TECHNOLOGIES = [
     concepts: ['kafka-partitions', 'at-least-once-delivery', 'offset-management'],
     launchSlug: 'kafka-partitions',
     scenario: 'stream_proc',
-    enabled: false,
-    disabledMsg: 'Coming soon',
+    enabled: true,
+    disabledMsg: '',
   },
   {
     id: 'postgres',

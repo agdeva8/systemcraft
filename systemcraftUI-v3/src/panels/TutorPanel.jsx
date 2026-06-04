@@ -1,9 +1,8 @@
-import { useState, useRef, useEffect, useContext } from 'react'
+import { useState, useRef, useEffect, useContext, useMemo } from 'react'
 import { C } from '../theme'
 import { SessionCtx } from '../components/Session'
 import { sendDiagnose } from '../lib/api'
-
-const ANSWER_CHIPS = ['TTLs aligned', 'Cold cache stampede', 'Lock contention', 'Pool exhaustion']
+import { getAnswerChips } from '../lib/scenarioConfig'
 
 function Bubble({ who, text, meta }) {
   const isAi = who === 'ai'
@@ -48,16 +47,23 @@ function ElapsedTimer() {
 }
 
 export default function TutorPanel({ target, advanced, onAdvance, onFinish }) {
-  const { sessionId, metrics } = useContext(SessionCtx)
+  const { sessionId, metrics, currentState, scenario } = useContext(SessionCtx)
+  const tier = currentState ? (parseInt(currentState.match(/state(\d+)/)?.[1] || '0') + 1) : 1
   const [messages, setMessages] = useState([])
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
   const [apiHistory, setApiHistory] = useState([])
   const scrollRef = useRef(null)
 
+  const answerChips = useMemo(() => getAnswerChips(scenario), [scenario])
+
   // Seed opening question on mount
   useEffect(() => {
-    const fallbackMsg = 'DB shows 94 active connections but CPU is at 31%. What does that combination tell you about where the bottleneck lives?'
+    const fallbackMsgs = {
+      url_shortener: 'DB shows 94 active connections but CPU is at 31%. What does that combination tell you about where the bottleneck lives?',
+      stream_proc: 'DB connection pool is saturated at 95/100. CPU is at 28%. Sync writes queue behind every request.',
+    }
+    const fallbackMsg = fallbackMsgs[scenario] || 'CPU is low but the system is slow — what does that tell you about where the bottleneck lives?'
     if (!sessionId) {
       setMessages([{ who: 'ai', text: fallbackMsg }])
       setLoading(false)
@@ -65,9 +71,9 @@ export default function TutorPanel({ target, advanced, onAdvance, onFinish }) {
     }
     setLoading(true)
     const ctx = {
-      current_state: 'state0_baseline',
+      current_state: currentState,
       current_metrics: metrics ?? {},
-      tier: 1,
+      tier,
       concept_target: target ?? '',
       history: [],
     }
@@ -98,9 +104,9 @@ export default function TutorPanel({ target, advanced, onAdvance, onFinish }) {
 
     const newHistory = [...apiHistory, { role: 'user', content: msg }]
     const ctx = {
-      current_state: 'state0_baseline',
+      current_state: currentState,
       current_metrics: metrics ?? {},
-      tier: 1,
+      tier,
       concept_target: target ?? '',
       history: apiHistory,
     }
@@ -144,10 +150,16 @@ export default function TutorPanel({ target, advanced, onAdvance, onFinish }) {
             </div>
           </div>
         )}
-        {advanced && (
+        {advanced && (() => {
+            const bannerMsgs = {
+              url_shortener: 'TTL jitter applied. Cache hit rate stabilized at 92%. Thundering herd resolved.',
+              stream_proc: 'Kafka decoupling applied. Ingest p99 dropped. Consumer lag draining.',
+            }
+            const bannerMsg = bannerMsgs[scenario] || `Concept ${target?.replace(/-/g, ' ') || ''} resolved. System health restored.`
+            return (
           <div className="p-4 rounded-xl" style={{ background: 'var(--ok-soft)', border: `1px solid color-mix(in srgb, var(--ok) 27%, transparent)` }}>
             <div className="font-mono text-[0.5625rem] tracking-[0.06em] uppercase text-ok mb-1.5">Concept understood</div>
-            <div className="text-sm text-ok mb-4" style={{ fontFamily: 'var(--font-sans)' }}>TTL jitter applied. Cache hit rate stabilized at 92%. Thundering herd resolved.</div>
+            <div className="text-sm text-ok mb-4" style={{ fontFamily: 'var(--font-sans)' }}>{bannerMsg}</div>
             <button
               onClick={onFinish}
               className="block w-full font-mono text-xs font-medium text-bg0 bg-ok border-0 rounded py-2 cursor-pointer hover:opacity-[0.88] transition-opacity"
@@ -156,13 +168,14 @@ export default function TutorPanel({ target, advanced, onAdvance, onFinish }) {
               View scorecard →
             </button>
           </div>
-        )}
+            )
+          })()}
       </div>
 
       {/* Quick answer chips */}
       <div className="px-4 pt-2 pb-1 flex flex-wrap gap-1.5 shrink-0">
         <div className="sc-label text-[0.5625rem] w-full mb-0.5">Quick answer</div>
-        {ANSWER_CHIPS.map(s => (
+        {answerChips.map(s => (
           <button
             key={s}
             onClick={() => send(s)}

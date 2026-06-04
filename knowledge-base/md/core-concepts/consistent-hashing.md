@@ -214,6 +214,51 @@ One thing to keep in mind: the term "consistent hashing" gets used loosely in pr
 
 In your next system design interview, remember: you usually don't need to implement consistent hashing yourself. Just know when it's being used under the hood, and save the deep dive for those infrastructure-heavy questions where it really matters.
 
+## SystemCraft: Consistent Hashing for Rate Limiter Scaling
+
+In the Rate Limiting scenario, consistent hashing applies when you need to scale a distributed rate limiter across multiple Redis nodes. Each client's rate limit counter must live on exactly one Redis node to avoid split-brain counting.
+
+### Why Consistent Hashing Matters Here
+
+A rate limiter tracks "how many requests has client X made in the last second?" The counter must be atomic. If client X's requests are split across two Redis nodes, each node sees only half the traffic and neither enforces the correct limit.
+
+With consistent hashing:
+```
+shard = hash(client_id) % num_redis_nodes
+```
+
+All requests from client X go to the same Redis node, where the counter is atomically incremented. When you add a 4th Redis node to a 3-node cluster, only clients that hash to the affected ring segment move -- approximately 25% of clients, not 75%.
+
+### SystemCraft Demo
+
+In the **Rate Limiting scenario (state2_sliding_window)**, the system uses a single Redis instance for simplicity. But in a production deployment with multiple Redis shards, consistent hashing ensures:
+- Each client's sorted set (rate limit timestamps) lives on one node
+- Adding a node moves only a fraction of clients
+- No client's counter is split across nodes
+
+The failure mode: if clients were randomly distributed instead of consistently hashed, adding a Redis node would cause all clients' counters to move, resetting their rate limit state and creating a window where no rate limiting is enforced.
+
+### Diagnostic Commands
+
+```bash
+# Check which Redis shard a client would hash to (in Redis Cluster mode)
+redis-cli CLUSTER KEYSLOT "ratelimit:user42"
+
+# Check the distribution of rate limit keys across cluster nodes
+redis-cli --cluster check localhost:6379
+
+# Simulate the impact of adding a node
+# Before: 3 nodes, key user42 → node 1
+# After: 4 nodes, key user42 → node 2 (25% of keys move)
+```
+
+### Fix Path
+
+When scaling the rate limiter's Redis layer:
+1. **Use Redis Cluster**: built-in hash slot distribution (16,384 slots)
+2. **Consistent hashing for client assignment**: ensures minimal counter disruption during scaling
+3. **Graceful migration**: during rebalancing, accept dual-writes to old and new nodes until migration completes
+
 ###### Test Your Knowledge
 
 Take a quick 15 question quiz to test what you've learned.

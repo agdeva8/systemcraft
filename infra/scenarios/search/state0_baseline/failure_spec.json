@@ -1,0 +1,30 @@
+{
+  "state": "state0_baseline",
+  "description": "Postgres ILIKE full-text search — no Elasticsearch. LIKE with leading wildcards cannot use btree index → full table scan on 5000 rows. Small DB pool (10) exhausts under concurrent searches.",
+  "single_container": true,
+  "components": {
+    "running": ["postgres", "app"],
+    "addable": ["elasticsearch"],
+    "required_to_advance": ["elasticsearch"]
+  },
+  "machine_config": {
+    "app": {
+      "image": "sc/search-state0_baseline:latest",
+      "memory_mb": 2048,
+      "nano_cpus": 1500000000,
+      "environment": {
+        "SEARCH_MODE": "postgres",
+        "DATABASE_URL": "postgresql://postgres@localhost:5432/analytics",
+        "DB_POOL_SIZE": "10",
+        "PG_MAX_CONNECTIONS": "30"
+      }
+    }
+  },
+  "failure_thresholds": {
+    "db_connections_waiting_gt": 0,
+    "latency_p99_ms_gt": 500,
+    "error_rate_pct_gt": 2,
+    "search_count_gt": 100
+  },
+  "note": "Postgres ILIKE with %keyword% does full table scan. DB pool (10) is the bottleneck — connections are held while scanning 5000-row table. CPU is not the limiter — it's sequential scan contention. The user observes slow search (p99 > 500ms) and pool waiters."
+}

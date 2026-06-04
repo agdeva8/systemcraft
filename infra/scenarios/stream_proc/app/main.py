@@ -458,6 +458,8 @@ def health():
         "consumed": m.messages_consumed,
         "pool_used": pool_stats["used"],
         "pool_size": db.DB_POOL_SIZE,
+        "at_least_once_crashes": m.at_least_once_crash_total,
+        "at_least_once_duplicates": m.at_least_once_duplicate_msgs_total,
     }
 
 
@@ -504,6 +506,9 @@ async def metrics_endpoint():
         f"consume_rate_per_sec {m.consume_rate():.2f}",
         f"pg_aggregate_rows {pg_rows}",
         f"process_cpu_seconds_total {m.process_cpu_seconds_total():.4f}",
+        # ── At-least-once delivery demo counters ─────────────────────────
+        f"at_least_once_crash_total {m.at_least_once_crash_total}",
+        f"at_least_once_duplicate_msgs_total {m.at_least_once_duplicate_msgs_total}",
     ]
 
     return "\n".join(lines) + "\n"

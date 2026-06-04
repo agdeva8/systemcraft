@@ -1,0 +1,35 @@
+version: "3.8"
+
+# ── State 2: At-Least-Once Delivery Demo ────────────────────────────────
+#
+# Single-container model: Postgres + Kafka + Stream Proc app all run inside
+# one container managed by supervisord.  This is identical to the state1_kafka
+# topology but with ENABLE_AT_LEAST_ONCE_DEMO=true so the consumer deliberately
+# crashes after processing CONSUMER_CRASH_EVERY_N messages BEFORE committing
+# the Kafka offset.  On restart it re-reads the uncommitted messages and writes
+# duplicate rows to event_counts — demonstrating at-least-once delivery.
+#
+# Boot: docker compose -p sc-test -f infra/scenarios/stream_proc/state2_at_least_once/docker-compose.yml up -d
+# Test: curl http://localhost:8080/health
+#       k6 run infra/scenarios/stream_proc/state2_at_least_once/k6_script.js
+# Tear: docker compose -p sc-test -f infra/scenarios/stream_proc/state2_at_least_once/docker-compose.yml down -v
+
+services:
+  session:
+    image: sc/stream_proc-state2_at_least_once:latest
+    container_name: sc-test-session
+    ports:
+      - "8080:8080"
+      - "8765:8765"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 2048M
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 30s

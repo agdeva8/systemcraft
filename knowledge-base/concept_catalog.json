@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.1",
   "description": "Maps every learnable concept to: KB article, scenario, Docker Compose state, and tier. Powers concept-first navigation — user picks a concept, app boots the right broken system.",
   "concepts": {
 
@@ -41,9 +41,9 @@
 
     "connection-pool-exhaustion": {
       "title": "Connection Pool Exhaustion",
-      "description": "DB max_connections saturated; new requests queue or fail.",
+      "description": "DB max_connections saturated; new requests queue or fail. Connections are the bottleneck, not CPU.",
       "kb_file": "deep-dives/postgres.md",
-      "kb_anchor": null,
+      "kb_anchor": "#systemcraft-connection-pool-exhaustion",
       "scenario": "url_shortener",
       "state": "state0_baseline",
       "tier": 1,
@@ -65,11 +65,11 @@
 
     "lsm-tree": {
       "title": "LSM Tree & Compaction (Cassandra)",
-      "description": "Write-optimized storage: commit log → memtable → SSTable flush → compaction I/O spike.",
+      "description": "Write-optimized storage: commit log → memtable → SSTable flush → compaction I/O spike causes periodic latency degradation.",
       "kb_file": "core-concepts/db-indexing.md",
       "kb_anchor": "#lsm-trees-log-structured-merge-trees",
       "scenario": "write_scaling",
-      "state": "state2_cassandra",
+      "state": "state2_lsm_compaction",
       "tier": 2,
       "concept_target": "lsm-compaction",
       "tags": ["cassandra", "write-heavy", "storage"]
@@ -77,23 +77,23 @@
 
     "async-queues": {
       "title": "Async Queues & Write Decoupling",
-      "description": "Decouple writes from synchronous request path using a message queue.",
+      "description": "Decouple writes from synchronous request path using a message queue. Request handler enqueues and returns immediately; background worker drains in batches.",
       "kb_file": "patterns/scaling-writes.md",
-      "kb_anchor": "#write-queues-for-burst-handling",
+      "kb_anchor": "#systemcraft-async-write-queue-write-decoupling",
       "scenario": "write_scaling",
-      "state": "state1_queue",
+      "state": "state1_async_queue",
       "tier": 1,
       "concept_target": "async-write-queue",
-      "tags": ["queues", "write-heavy", "backpressure"]
+      "tags": ["queues", "write-heavy", "redis"]
     },
 
     "backpressure": {
       "title": "Backpressure & Load Shedding",
-      "description": "Producer slows or sheds load when consumer queue fills.",
+      "description": "Producer slows or sheds load when consumer queue fills. Protects system from unbounded queue growth and cascading failure.",
       "kb_file": "patterns/scaling-writes.md",
-      "kb_anchor": "#write-queues-for-burst-handling",
+      "kb_anchor": "#systemcraft-backpressure-and-load-shedding",
       "scenario": "write_scaling",
-      "state": "state2_backpressure",
+      "state": "state2_lsm_compaction",
       "tier": 2,
       "concept_target": "backpressure",
       "tags": ["queues", "write-heavy", "reliability"]
@@ -101,9 +101,9 @@
 
     "fan-out-on-write": {
       "title": "Fan-out on Write vs Read",
-      "description": "Pre-compute and push to followers at write time vs pull at read time. Trade-offs for write amplification vs read latency.",
+      "description": "Pre-compute and push to followers at write time vs pull at read time. Core trade-off: write amplification vs read latency. Hybrid approaches balance both.",
       "kb_file": "patterns/scaling-reads.md",
-      "kb_anchor": "#denormalization-strategies",
+      "kb_anchor": "#systemcraft-fan-out-on-write-vs-fan-out-on-read",
       "scenario": "fan_out",
       "state": "state0_baseline",
       "tier": 1,
@@ -113,11 +113,11 @@
 
     "eventual-consistency": {
       "title": "Eventual Consistency",
-      "description": "Replicas converge to same state without synchronous coordination. Stale reads are possible.",
+      "description": "Replicas converge to same state without synchronous coordination. Stale reads are possible during the convergence window. Controlled by cache TTL and replication lag.",
       "kb_file": "deep-dives/cap-theorem.md",
-      "kb_anchor": null,
+      "kb_anchor": "#systemcraft-eventual-consistency-in-fan-out-systems",
       "scenario": "fan_out",
-      "state": "state2_replicas",
+      "state": "state2_write_amplification",
       "tier": 2,
       "concept_target": "eventual-consistency",
       "tags": ["consistency", "replication", "cap"]
@@ -125,11 +125,11 @@
 
     "token-bucket": {
       "title": "Token Bucket Rate Limiting",
-      "description": "Redis-based token bucket: atomic DECR + TTL per key. Allows bursts up to bucket size.",
+      "description": "Redis-based token bucket: atomic DECR + per-window TTL. Fixed-window boundary allows bursts exceeding configured limit — the weakness students fix with sliding window.",
       "kb_file": "deep-dives/redis.md",
-      "kb_anchor": "#redis-for-rate-limiting",
+      "kb_anchor": "#systemcraft-token-bucket-rate-limiting",
       "scenario": "rate_limiting",
-      "state": "state0_baseline",
+      "state": "state1_token_bucket",
       "tier": 1,
       "concept_target": "token-bucket",
       "tags": ["rate-limiting", "redis", "api-gateway"]
@@ -137,11 +137,11 @@
 
     "sliding-window": {
       "title": "Sliding Window Rate Limiting",
-      "description": "Sorted set in Redis tracks request timestamps. More accurate than fixed window, higher memory cost.",
+      "description": "Sorted set in Redis tracks request timestamps. More accurate than fixed window but ZADD+ZREMRANGEBYSCORE+ZCARD sequence is not atomic — race condition allows over-limit requests.",
       "kb_file": "deep-dives/redis.md",
-      "kb_anchor": "#redis-for-rate-limiting",
+      "kb_anchor": "#systemcraft-sliding-window-rate-limiting",
       "scenario": "rate_limiting",
-      "state": "state1_sliding-window",
+      "state": "state2_sliding_window",
       "tier": 2,
       "concept_target": "sliding-window",
       "tags": ["rate-limiting", "redis", "distributed"]
@@ -149,11 +149,11 @@
 
     "distributed-rate-limiting": {
       "title": "Distributed Rate Limiting",
-      "description": "Rate limit across multiple app nodes using Redis as shared counter. Race conditions without Lua/atomic ops.",
+      "description": "Rate limit across multiple app nodes using Redis as shared counter. Non-atomic read-check-write sequences cause race conditions — fix with Lua scripts (EVAL) or MULTI/EXEC transactions.",
       "kb_file": "deep-dives/redis.md",
-      "kb_anchor": "#redis-as-a-distributed-lock",
+      "kb_anchor": "#systemcraft-distributed-rate-limiting-with-atomic-redis-operations",
       "scenario": "rate_limiting",
-      "state": "state2_distributed",
+      "state": "state2_sliding_window",
       "tier": 3,
       "concept_target": "redis-atomic-ops",
       "tags": ["rate-limiting", "redis", "distributed"]
@@ -161,9 +161,9 @@
 
     "presigned-urls": {
       "title": "Presigned URLs & Direct Upload",
-      "description": "Client uploads directly to S3 using a time-limited signed URL. App never handles blob data.",
+      "description": "Client uploads directly to S3 using a time-limited signed URL. App never handles blob data — eliminates server bandwidth and memory bottlenecks on file transfers.",
       "kb_file": "patterns/large-blobs.md",
-      "kb_anchor": "#simple-direct-upload",
+      "kb_anchor": "#systemcraft-presigned-urls-for-direct-upload",
       "scenario": "blob_store",
       "state": "state0_baseline",
       "tier": 1,
@@ -173,11 +173,11 @@
 
     "multipart-upload": {
       "title": "Multipart Upload",
-      "description": "Split large files into parts, upload in parallel, server assembles. Required for >5GB files on S3.",
+      "description": "Split large files into parts, upload in parallel, server assembles. Enables resumable uploads — only failed parts need re-uploading, not the entire file.",
       "kb_file": "patterns/large-blobs.md",
-      "kb_anchor": "#resumable-uploads-for-large-files",
+      "kb_anchor": "#systemcraft-multipart-upload-for-large-files",
       "scenario": "blob_store",
-      "state": "state1_multipart",
+      "state": "state1_presigned_url",
       "tier": 2,
       "concept_target": "multipart-upload",
       "tags": ["s3", "blob-store", "large-files"]
@@ -185,11 +185,11 @@
 
     "cdn-caching": {
       "title": "CDN Edge Caching & Origin Protection",
-      "description": "Cache blobs at edge nodes. Origin protection prevents cache-bypass attacks overwhelming S3.",
+      "description": "Cache blobs at edge nodes worldwide. Signed URLs prevent cache-bypass attacks. Staggered TTLs prevent edge-wide cache stampedes on expiry.",
       "kb_file": "patterns/large-blobs.md",
-      "kb_anchor": "#simple-direct-download",
+      "kb_anchor": "#systemcraft-cdn-caching-and-origin-protection",
       "scenario": "blob_store",
-      "state": "state2_cdn",
+      "state": "state2_cdn_cache",
       "tier": 3,
       "concept_target": "cdn-origin-protection",
       "tags": ["cdn", "blob-store", "caching"]
@@ -197,7 +197,7 @@
 
     "kafka-partitions": {
       "title": "Kafka Partitions & Consumer Groups",
-      "description": "Partitions enable parallel consumption. Consumer group divides partitions across instances.",
+      "description": "Partitions enable parallel consumption. Consumer group divides partitions across instances. No Kafka in state0 — sync Postgres writes bottleneck on a small connection pool (5 connections).",
       "kb_file": "deep-dives/kafka.md",
       "kb_anchor": "#basic-terminology-and-architecture",
       "scenario": "stream_proc",
@@ -209,11 +209,11 @@
 
     "at-least-once-delivery": {
       "title": "At-Least-Once Delivery & Idempotency",
-      "description": "Kafka retries on failure, so consumers may see duplicate messages. Idempotent processing required.",
+      "description": "Kafka guarantees at-least-once delivery: consumers may see duplicates if they crash before committing offsets. Idempotent processing required: use upsert, idempotency keys, or deduplication windows.",
       "kb_file": "deep-dives/kafka.md",
-      "kb_anchor": "#consumer-retries",
+      "kb_anchor": "#at-least-once-delivery-and-idempotent-processing",
       "scenario": "stream_proc",
-      "state": "state1_at-least-once",
+      "state": "state2_at_least_once",
       "tier": 2,
       "concept_target": "idempotency",
       "tags": ["kafka", "reliability", "idempotency"]
@@ -221,11 +221,11 @@
 
     "offset-management": {
       "title": "Kafka Offset Management & Consumer Lag",
-      "description": "Consumers commit offsets. Lag = how far behind production. Partition rebalancing causes lag spikes.",
+      "description": "Consumers commit offsets to track progress. Lag = how far behind production. Caused by slow consumers, rebalancing, hot partitions, or downstream backpressure.",
       "kb_file": "deep-dives/kafka.md",
-      "kb_anchor": "#scalability",
+      "kb_anchor": "#consumer-lag-and-offset-management",
       "scenario": "stream_proc",
-      "state": "state2_consumer-lag",
+      "state": "state3_consumer_lag",
       "tier": 3,
       "concept_target": "offset-lag",
       "tags": ["kafka", "streaming", "lag"]
@@ -233,9 +233,9 @@
 
     "inverted-index": {
       "title": "Inverted Index & Full-Text Search",
-      "description": "Elasticsearch maps terms to document IDs. Index refresh lag means writes not immediately searchable.",
+      "description": "Elasticsearch maps terms to document IDs. Turns O(n) full-scan search into O(1) term lookup. New documents not searchable until segment refresh (default 1s).",
       "kb_file": "deep-dives/elasticsearch.md",
-      "kb_anchor": "#inverted-index",
+      "kb_anchor": "#systemcraft-inverted-index-for-job-search",
       "scenario": "search",
       "state": "state0_baseline",
       "tier": 1,
@@ -245,11 +245,11 @@
 
     "relevance-scoring": {
       "title": "Relevance Scoring (TF-IDF / BM25)",
-      "description": "Elasticsearch scores documents by term frequency and inverse document frequency. Tuning affects result quality.",
+      "description": "Elasticsearch scores documents by BM25 (term frequency, inverse document frequency, field length). Default scoring lacks field boosting, recency decay, and phrase matching — fix with multi_match and function_score queries.",
       "kb_file": "deep-dives/elasticsearch.md",
-      "kb_anchor": "#relevance-based-sorting",
+      "kb_anchor": "#systemcraft-relevance-scoring-tf-idf--bm25",
       "scenario": "search",
-      "state": "state1_scoring",
+      "state": "state1_inverted_index",
       "tier": 2,
       "concept_target": "relevance-scoring",
       "tags": ["elasticsearch", "search", "ranking"]
@@ -257,11 +257,11 @@
 
     "index-refresh-lag": {
       "title": "Index Refresh Lag & Shard Routing",
-      "description": "Elasticsearch refreshes every 1s by default. Writes not searchable until refresh. Shard routing affects write hot spots.",
+      "description": "Elasticsearch refreshes segments every 1s by default — new writes are not immediately searchable. Uneven shard routing creates hot shards that slow down scatter-gather queries.",
       "kb_file": "deep-dives/elasticsearch.md",
-      "kb_anchor": "#cluster-architecture",
+      "kb_anchor": "#systemcraft-index-refresh-lag-and-shard-routing",
       "scenario": "search",
-      "state": "state2_shard-routing",
+      "state": "state2_index_refresh_lag",
       "tier": 3,
       "concept_target": "index-lag",
       "tags": ["elasticsearch", "search", "sharding"]
@@ -269,9 +269,9 @@
 
     "two-phase-commit": {
       "title": "Two-Phase Commit (2PC)",
-      "description": "Coordinator asks all participants to prepare, then commits. Blocking if coordinator fails.",
+      "description": "Coordinator asks all participants to prepare, then commits. Guarantees atomicity across databases but blocks if coordinator crashes between phases — locks remain held indefinitely.",
       "kb_file": "patterns/dealing-with-contention.md",
-      "kb_anchor": "#two-phase-commit-2pc",
+      "kb_anchor": "#systemcraft-two-phase-commit-2pc",
       "scenario": "consistency",
       "state": "state0_baseline",
       "tier": 1,
@@ -281,11 +281,11 @@
 
     "saga-pattern": {
       "title": "Saga Pattern",
-      "description": "Sequence of local transactions with compensating rollbacks. No distributed lock needed.",
+      "description": "Sequence of local transactions with compensating rollbacks. No distributed locks, no blocking. Trade-off: temporary inconsistency between steps — balances may appear wrong briefly.",
       "kb_file": "patterns/dealing-with-contention.md",
-      "kb_anchor": "#saga-pattern",
+      "kb_anchor": "#systemcraft-saga-pattern",
       "scenario": "consistency",
-      "state": "state1_saga",
+      "state": "state2_saga_pattern",
       "tier": 2,
       "concept_target": "saga-compensating-txn",
       "tags": ["consistency", "distributed-transactions", "reliability"]
@@ -293,9 +293,9 @@
 
     "idempotency-keys": {
       "title": "Idempotency Keys",
-      "description": "Client sends unique key per request. Server deduplicates retries. Critical for payment/transfer APIs.",
+      "description": "Client sends unique key per request. Server deduplicates retries using database-level check-and-insert. Critical for payment/transfer APIs to prevent double-charging.",
       "kb_file": "patterns/dealing-with-contention.md",
-      "kb_anchor": "#optimistic-concurrency-control",
+      "kb_anchor": "#systemcraft-idempotency-keys",
       "scenario": "consistency",
       "state": "state2_idempotency",
       "tier": 3,
@@ -305,7 +305,7 @@
 
     "read-replicas": {
       "title": "Read Replicas",
-      "description": "Route reads to replica, writes to primary. Replica lag means stale reads possible.",
+      "description": "Route reads to replica, writes to primary. Replica lag means stale reads possible. Trade-off: higher read throughput vs eventual consistency.",
       "kb_file": "patterns/scaling-reads.md",
       "kb_anchor": "#read-replicas",
       "scenario": "url_shortener",
@@ -317,11 +317,11 @@
 
     "consistent-hashing": {
       "title": "Consistent Hashing",
-      "description": "Distributes keys across nodes such that adding/removing a node remaps minimal keys.",
+      "description": "Distributes keys across nodes such that adding/removing a node remaps minimal keys. Critical for scaling stateful services (rate limiter counters, WebSocket connections) without full redistribution.",
       "kb_file": "core-concepts/consistent-hashing.md",
-      "kb_anchor": null,
+      "kb_anchor": "#systemcraft-consistent-hashing-for-rate-limiter-scaling",
       "scenario": "rate_limiting",
-      "state": "state2_distributed",
+      "state": "state2_sliding_window",
       "tier": 3,
       "concept_target": "consistent-hashing",
       "tags": ["sharding", "distribution", "redis"]
@@ -329,7 +329,7 @@
 
     "sse-realtime": {
       "title": "Server-Sent Events (SSE)",
-      "description": "Server pushes events over HTTP keep-alive. One-directional, simpler than WebSockets.",
+      "description": "Server pushes events over HTTP keep-alive. One-directional, simpler than WebSockets. Used by SystemCraft itself for the live metrics stream to the frontend.",
       "kb_file": "patterns/realtime-updates.md",
       "kb_anchor": "#server-sent-events-sse-the-efficient-one-way-street",
       "scenario": null,

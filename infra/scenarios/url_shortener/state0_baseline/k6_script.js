@@ -28,9 +28,13 @@ export const options = {
     },
   },
   thresholds: {
-    http_req_failed: ['rate<0.02'],
-    http_req_duration: ['p(95)<500'],
-    errors: ['rate<0.02'],
+    // state0_baseline intentionally demonstrates connection exhaustion failure.
+    // Wide thresholds let k6 run through the failure instead of aborting,
+    // so users can observe p99 latency spikes, error rate climb, and
+    // db_connections_waiting > 0 in real time.
+    http_req_failed: ['rate<0.20'],
+    http_req_duration: ['p(95)<5000'],
+    errors: ['rate<0.20'],
   },
 };
 

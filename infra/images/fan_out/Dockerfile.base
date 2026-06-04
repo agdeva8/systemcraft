@@ -1,0 +1,43 @@
+FROM python:3.11-slim-bookworm AS base
+
+# Install runtimes: postgres 15, redis 7, supervisord, build tools
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+    zsh \
+    vim nano less tree jq wget git lsof net-tools dnsutils iputils-ping htop \
+    zsh-syntax-highlighting zsh-autosuggestions \
+    postgresql-15 postgresql-client-15 \
+    redis-server redis-tools \
+    supervisor \
+    libpq-dev \
+    curl procps ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /var/log/supervisor /etc/supervisor/conf.d \
+    && rm -rf /var/lib/postgresql/15/main \
+    && chsh -s /usr/bin/zsh root
+
+# Python deps (shared across all states)
+COPY infra/scenarios/fan_out/app/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt \
+    && pip install --no-cache-dir websockets
+
+# App source
+COPY infra/scenarios/fan_out/app /app
+WORKDIR /app
+
+# Expose ports: 8080 (app), 5432 (postgres), 6379 (redis), 8765 (term_service)
+EXPOSE 8080 5432 6379 8765
+
+# Copy supervisord config
+COPY infra/images/fan_out/supervisord.conf /etc/supervisor/supervisord.conf
+
+# Copy in-container PTY bridge (shared across scenarios)
+COPY infra/images/shared/term_service.py /term_service.py
+
+# Copy init script and config files
+COPY infra/images/fan_out/init.sh /init.sh
+COPY infra/images/fan_out/preinit-postgres.sh /preinit-postgres.sh
+COPY infra/images/fan_out/.psqlrc /root/.psqlrc
+RUN chmod +x /init.sh /preinit-postgres.sh \
+    && printf 'export EDITOR=vim\nexport PAGER=less\nalias ll="ls -lah --color=auto"\nalias logs="tail -f /var/log/supervisor/app.log"\nalias pglogs="tail -f /var/log/supervisor/postgres.log"\nalias redislogs="tail -f /var/log/supervisor/redis.log"\nalias pgconn="psql -U postgres -d fanout"\nalias svctl="supervisorctl"\nalias svstat="supervisorctl status"\nalias rcli="redis-cli"\n' > /root/.zshrc
+
+ENTRYPOINT ["/init.sh"]

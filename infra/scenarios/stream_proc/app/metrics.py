@@ -11,6 +11,11 @@ messages_consumed = 0
 produce_errors = 0
 consume_errors = 0
 
+# ── At-least-once delivery demo counters ─────────────────────────────────
+# Populated by consumer.py when ENABLE_AT_LEAST_ONCE_DEMO=true
+at_least_once_crash_total = 0
+at_least_once_duplicate_msgs_total = 0
+
 # For rate calculation — sliding window via last N timestamps (N=100)
 _produce_timestamps = []
 _consume_timestamps = []

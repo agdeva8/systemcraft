@@ -1,41 +1,678 @@
 {
-  "version": "1.0",
+  "version": "2.0",
+  "_description": "SystemCraft API contract — single source of truth for the full API surface. Every endpoint in main.py must have a matching entry here.",
+
+  "health": {
+    "get": {
+      "method": "GET",
+      "path": "/health",
+      "auth": "none",
+      "response": { "status": "string" }
+    }
+  },
+
   "catalog": {
-    "all": { "method": "GET", "path": "/api/catalog", "response": { "shelves": "array", "scenarios": "array", "technologies": "array" } },
-    "concepts": { "method": "GET", "path": "/api/catalog/concepts" },
-    "scenarios": { "method": "GET", "path": "/api/catalog/scenarios" },
-    "technologies": { "method": "GET", "path": "/api/catalog/technologies" }
+    "all": {
+      "method": "GET",
+      "path": "/api/catalog",
+      "auth": "none",
+      "description": "Full catalog: shelves, scenarios, technologies, and flat concept list",
+      "response": {
+        "shelves": "array of shelf objects (id, title, sub, concepts[])",
+        "scenarios": "array of scenario objects (id, name, vehicle, stack, states, enabled)",
+        "technologies": "array of technology objects (id, name, emoji, color, facts, concepts, scenario)",
+        "all_concepts": "array of flat concept objects (slug, title, desc, tier, stack, scenario, state, vehicle, enabled)"
+      }
+    },
+    "concepts_collection": {
+      "method": "GET",
+      "path": "/api/catalog/concepts",
+      "auth": "none",
+      "description": "Returns all concepts as a flat list",
+      "response": { "concepts": "array" }
+    },
+    "concepts_by_slug": {
+      "method": "GET",
+      "path": "/api/catalog/concepts/{slug}",
+      "auth": "none",
+      "response": {
+        "slug": "string",
+        "title": "string",
+        "desc": "string",
+        "tier": "string",
+        "stack": "string[]",
+        "scenario": "string",
+        "state": "string",
+        "vehicle": "string",
+        "enabled": "boolean",
+        "blurb": "string",
+        "sample_event": "object"
+      },
+      "errors": { "404": "concept not found" }
+    },
+    "scenarios_collection": {
+      "method": "GET",
+      "path": "/api/catalog/scenarios",
+      "auth": "none",
+      "description": "Returns all scenarios as a flat list",
+      "response": { "scenarios": "array" }
+    },
+    "scenarios_by_id": {
+      "method": "GET",
+      "path": "/api/catalog/scenarios/{scenario_id}",
+      "auth": "none",
+      "response": {
+        "num": "string",
+        "id": "string",
+        "name": "string",
+        "vehicle": "string",
+        "stack": "string[]",
+        "states": "number",
+        "target": "string",
+        "enabled": "boolean",
+        "blurb": "string",
+        "sample_event": "object"
+      },
+      "errors": { "404": "scenario not found" }
+    },
+    "technologies": {
+      "method": "GET",
+      "path": "/api/catalog/technologies",
+      "auth": "none",
+      "description": "Returns all technologies as a flat list",
+      "response": { "technologies": "array" }
+    }
   },
+
+  "users": {
+    "upsert": {
+      "method": "POST",
+      "path": "/api/user/me",
+      "auth": "none",
+      "body": {
+        "user_tag": "string — persistent anonymous user identifier",
+        "username": "string — display name"
+      },
+      "response": {
+        "user_tag": "string",
+        "username": "string",
+        "created_at": "string",
+        "updated_at": "string"
+      }
+    },
+    "get": {
+      "method": "GET",
+      "path": "/api/user/me",
+      "auth": "header",
+      "headers": { "X-User-Tag": "string (required)" },
+      "response": {
+        "user_tag": "string",
+        "username": "string",
+        "created_at": "string",
+        "updated_at": "string"
+      },
+      "errors": { "400": "missing X-User-Tag header", "404": "user not found" }
+    }
+  },
+
+  "auth": {
+    "login": {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "auth": "none",
+      "description": "Send a magic link to the given email via Supabase",
+      "body": { "email": "string" },
+      "response": { "ok": "boolean" },
+      "errors": { "503": "auth not configured" }
+    },
+    "verify": {
+      "method": "POST",
+      "path": "/api/auth/verify",
+      "auth": "none",
+      "description": "Verify a Supabase JWT and return user info",
+      "body": { "access_token": "string" },
+      "response": {
+        "user_id": "string",
+        "email": "string",
+        "expires_at": "number (epoch seconds)"
+      },
+      "errors": { "401": "invalid or expired token" }
+    },
+    "session": {
+      "method": "GET",
+      "path": "/api/auth/session",
+      "auth": "header",
+      "description": "Return current user session from a Bearer token",
+      "headers": { "Authorization": "Bearer <token>" },
+      "response": {
+        "user_id": "string",
+        "email": "string",
+        "expires_at": "number (epoch seconds)"
+      },
+      "errors": { "401": "Bearer token required / invalid or expired token" }
+    }
+  },
+
   "sessions": {
-    "create": { "method": "POST", "path": "/api/session/create", "body": { "scenario": "string", "boot_state": "string|null", "concept_target": "string|null" }, "response": { "session_id": "string", "state": "string", "boot_time_ms": "number", "addable_components": "string[]", "running_components": "string[]" } },
-    "get": { "method": "GET", "path": "/api/session/{session_id}" },
-    "apply_state": { "method": "POST", "path": "/api/session/{session_id}/state", "body": { "state": "string" }, "response": { "ok": "boolean", "state": "string" } },
-    "destroy": { "method": "DELETE", "path": "/api/session/{session_id}", "response": { "ok": "boolean" } }
+    "create": {
+      "method": "POST",
+      "path": "/api/session/create",
+      "auth": "optional",
+      "description": "Create a new session (or return existing one idempotently for same user/scenario/state). Evicts user's prior session if different scenario/state. Cap: 1 concurrent session per user.",
+      "body": {
+        "scenario": "string (required, e.g. url_shortener, stream_proc)",
+        "boot_state": "string|null (defaults to state0_baseline)",
+        "concept_target": "string|null (concept slug for concept-first navigation)",
+        "user_tag": "string|null (enables idempotency, per-user caps, and ownership)"
+      },
+      "response": {
+        "session_id": "string (UUID v4)",
+        "state": "string",
+        "scenario": "string",
+        "concept_target": "string|null",
+        "boot_time_ms": "number (time to boot containers, 0 if idempotent return)",
+        "status": "string ('booting' | 'ready' | 'error')",
+        "saved_id": "string|null",
+        "running_components": "string[]",
+        "addable_components": "string[] (components the user can add next)",
+        "required_to_advance": "string[] (components needed to unlock next tier)"
+      },
+      "errors": { "500": "session creation failed (infrastructure error)" }
+    },
+    "boot": {
+      "method": "GET",
+      "path": "/api/session/{session_id}/boot",
+      "auth": "none",
+      "type": "SSE",
+      "description": "SSE stream of boot progress events until session is ready or fails. Includes replay of any events already emitted.",
+      "event": {
+        "type": "string ('boot')",
+        "step": "string ('container_creating' | 'health_checking' | 'ready' | 'error' | 'keepalive')",
+        "message": "string",
+        "component": "string (container name, if applicable)",
+        "done": "boolean",
+        "error": "string|null"
+      }
+    },
+    "get": {
+      "method": "GET",
+      "path": "/api/session/{session_id}",
+      "auth": "none",
+      "description": "Get full session info dict (internal state filtered of process handles). Used for status polling and recovery.",
+      "response": {
+        "session_id": "string",
+        "scenario": "string",
+        "state": "string",
+        "boot_status": "string ('booting' | 'ready' | 'error')",
+        "boot_time_ms": "number",
+        "running_components": "string[]",
+        "addable_components": "string[]",
+        "required_to_advance": "string[]",
+        "user_tag": "string|null",
+        "diagnose_calls": "number",
+        "k6_running": "boolean",
+        "actual_vus": "number",
+        "display_vus": "number"
+      },
+      "errors": { "404": "session not found" }
+    },
+    "manifest": {
+      "method": "GET",
+      "path": "/api/session/{session_id}/manifest",
+      "auth": "none",
+      "description": "Session manifest: topology, available terminals, internals windows, code files with TODO markers. Drives the UI layout.",
+      "response": {
+        "scenario": "string",
+        "state": "string",
+        "datastores": "string[] (e.g. ['postgres', 'kafka'])",
+        "terminals": "string[] (datastores + 'app', filtered to running)",
+        "internals": "string[] (datastores that have /internals endpoints)",
+        "code_files": "array of { path: string, hasTodo: boolean }",
+        "topology": { "base": "string[]", "addable": "array of { id, name, port, addsState, fixLabel, role }", "roles": "object (component_id => role mapping)" }
+      },
+      "errors": { "404": "session not found" }
+    },
+    "apply_state": {
+      "method": "POST",
+      "path": "/api/session/{session_id}/state",
+      "auth": "optional (X-User-Tag header for ownership check)",
+      "body": { "state": "string (full state name, e.g. state1_cache)" },
+      "response": { "ok": "boolean", "state": "string" },
+      "errors": { "403": "session does not belong to this user", "404": "session not found", "500": "state transition failed" }
+    },
+    "destroy": {
+      "method": "DELETE",
+      "path": "/api/session/{session_id}",
+      "auth": "optional (X-User-Tag header for ownership check)",
+      "response": { "ok": "boolean" },
+      "errors": { "403": "session does not belong to this user" }
+    }
   },
+
+  "save_resume": {
+    "save": {
+      "method": "POST",
+      "path": "/api/session/{session_id}/save",
+      "auth": "header",
+      "description": "Snapshot a running session so it can be resumed later. Persists scenario, state, concept, and metadata.",
+      "headers": { "X-User-Tag": "string (required)" },
+      "body": { "label": "string (optional display name)" },
+      "response": {
+        "saved_id": "string",
+        "session_id": "string",
+        "user_tag": "string",
+        "label": "string",
+        "scenario": "string",
+        "state": "string",
+        "concept_slug": "string",
+        "created_at": "string"
+      },
+      "errors": { "400": "missing X-User-Tag", "404": "session not found" }
+    },
+    "find_by_concept": {
+      "method": "GET",
+      "path": "/api/session/find",
+      "auth": "none",
+      "description": "Find an existing saved session for a user by concept slug",
+      "query": {
+        "user_tag": "string (required)",
+        "concept": "string (required, concept slug)"
+      },
+      "response": {
+        "saved": "object (saved session entry or null)",
+        "alive": "boolean (whether the session containers are still running)"
+      },
+      "errors": { "400": "missing required query params", "404": "no saved session for this concept" }
+    },
+    "list_saved": {
+      "method": "GET",
+      "path": "/api/sessions/saved",
+      "auth": "header",
+      "description": "List all saved sessions for the user",
+      "headers": { "X-User-Tag": "string (required)" },
+      "response": {
+        "saved": "array of saved session objects",
+        "max": "number (max saved sessions per user)"
+      },
+      "errors": { "400": "missing X-User-Tag" }
+    },
+    "delete_saved": {
+      "method": "DELETE",
+      "path": "/api/sessions/saved/{saved_id}",
+      "auth": "none",
+      "description": "Delete a saved session entry (does not destroy running containers)",
+      "response": { "ok": "boolean" },
+      "errors": { "404": "saved session not found" }
+    },
+    "rename_saved": {
+      "method": "PATCH",
+      "path": "/api/sessions/saved/{saved_id}/rename",
+      "auth": "none",
+      "body": { "label": "string" },
+      "response": {
+        "saved_id": "string",
+        "label": "string",
+        "updated_at": "string"
+      },
+      "errors": { "404": "saved session not found" }
+    },
+    "resume_saved": {
+      "method": "POST",
+      "path": "/api/sessions/saved/{saved_id}/resume",
+      "auth": "optional (X-User-Tag header for conflict detection)",
+      "description": "Resume a previously saved session. Re-boots containers if needed. Rejects if user has a different live session (409).",
+      "headers": { "X-User-Tag": "string (optional, enables conflict detection)" },
+      "response": {
+        "session_id": "string",
+        "state": "string",
+        "scenario": "string",
+        "concept_target": "string|null",
+        "status": "string",
+        "running_components": "string[]",
+        "addable_components": "string[]"
+      },
+      "errors": { "404": "saved session not found", "409": "user has a different live session (conflict object with existing_session_id)", "500": "resume failed" }
+    }
+  },
+
   "metrics": {
     "stream": {
-      "method": "GET", "path": "/api/session/{session_id}/metrics", "type": "SSE", "interval_ms": 2000,
+      "method": "GET",
+      "path": "/api/session/{session_id}/metrics",
+      "auth": "none",
+      "type": "SSE",
+      "interval_ms": 1000,
+      "description": "SSE stream of live metrics scraped from Docker containers via Prometheus. Flushes queued component lifecycle events first, then emits metrics snapshot every 1s. Auto-recovers from saved state if session containers were reaped.",
       "event_types": {
-        "metrics": "regular metric payload — includes optional running_components: string[] and addable_components: string[]",
+        "metrics": "Regular metric payload. Keys: ts, latency_p99, error_rate, db_connections_active, db_connections_waiting, db_cpu, redis_hit_ratio, redis_memory_mb, kafka_lag, kafka_consumers, running_components[], addable_components[], traffic { running, display_vus, actual_vus, estimated_rps, output[], log_path }",
         "component_added": "{ type: 'component_added', component: string, status: 'running', opens_file: string|null }",
-        "component_removed": "{ type: 'component_removed', component: string }"
+        "component_removed": "{ type: 'component_removed', component: string }",
+        "component_error": "{ type: 'component_error', component: string, error: string }",
+        "error": "{ error: 'session not found' } | { error: 'session destroyed' }"
       }
     }
   },
+
+  "events": {
+    "get": {
+      "method": "GET",
+      "path": "/api/session/{session_id}/events",
+      "auth": "none",
+      "description": "Proxy to app container's /recent-events endpoint. Returns recently produced/consumed Kafka events for stream_proc scenario. Returns empty arrays for other scenarios.",
+      "response": {
+        "produced": "array of event objects (recently produced Kafka events)",
+        "consumed": "array of event objects (recently consumed Kafka events)"
+      }
+    }
+  },
+
+  "kafka": {
+    "state": {
+      "method": "GET",
+      "path": "/api/session/{session_id}/kafka/state",
+      "auth": "none",
+      "description": "Get current Kafka cluster state (partition assignments, consumer group members, lag). Proxied to app container. Only valid for stream_proc scenario.",
+      "response": {
+        "partitions": "array of { partition: number, member: string, lag: number }",
+        "analytics": "{ members: number, lag: number }",
+        "pubsub": "{ enabled: boolean, members: number, lag: number, consumed: number }"
+      }
+    },
+    "consumers_set": {
+      "method": "POST",
+      "path": "/api/session/{session_id}/kafka/consumers",
+      "auth": "none",
+      "description": "Set the number of consumer group members. Proxied to app container. Only valid for stream_proc scenario.",
+      "body": { "count": "number (target consumer count)" },
+      "response": { "count": "number|null (actual consumer count, null if unavailable)" }
+    },
+    "consumers_kill": {
+      "method": "POST",
+      "path": "/api/session/{session_id}/kafka/consumers/kill",
+      "auth": "none",
+      "description": "Kill all consumer group members. Proxied to app container. Only valid for stream_proc scenario.",
+      "response": { "count": "number|null (remaining consumer count, null if unavailable)" }
+    },
+    "partitions_set": {
+      "method": "POST",
+      "path": "/api/session/{session_id}/kafka/partitions",
+      "auth": "none",
+      "description": "Set the number of Kafka topic partitions. Proxied to app container. Only valid for stream_proc scenario.",
+      "body": { "partitions": "number (target partition count)" },
+      "response": { "partitions": "number|null (actual partition count, null if unavailable)" }
+    },
+    "pubsub_toggle": {
+      "method": "POST",
+      "path": "/api/session/{session_id}/kafka/pubsub",
+      "auth": "none",
+      "description": "Toggle the pubsub consumer group on/off. Proxied to app container. Only valid for stream_proc scenario.",
+      "body": { "enabled": "boolean" },
+      "response": { "enabled": "boolean (actual state, false if unavailable)" }
+    }
+  },
+
   "interactive": {
-    "terminal": { "method": "GET", "path": "/api/session/{session_id}/terminal/{service}", "type": "WebSocket" },
-    "apply_config": { "method": "POST", "path": "/api/session/{session_id}/config", "body": { "filename": "string", "content": "string" } },
-    "cheatsheet": { "method": "GET", "path": "/api/session/{session_id}/cheatsheet/{service}" },
-    "codefile": { "method": "GET", "path": "/api/session/{session_id}/codefile/{filename}" }
+    "terminal": {
+      "method": "GET",
+      "path": "/api/session/{session_id}/terminal/{service}",
+      "auth": "none",
+      "type": "WebSocket",
+      "description": "WebSocket terminal into a running container. Supports: app (zsh), postgres (psql), redis (redis-cli), kafka (kafka-console.sh). Waits for boot if needed. Auto-recovers containers on 'not running' errors (up to 3 retries). Sends pings every 15s.",
+      "protocol": {
+        "client_to_server": "raw bytes (stdin to container)",
+        "server_to_client": "raw bytes (stdout/stderr from container) + JSON control messages: { type: 'status' | 'ping', level?: 'info' | 'error' | 'connected', message?: string }"
+      }
+    },
+    "apply_config": {
+      "method": "POST",
+      "path": "/api/session/{session_id}/config",
+      "auth": "optional (X-User-Tag header for ownership check)",
+      "description": "Write a config or code file into a container and reload/restart the affected service. Python files are syntax-checked (py_compile) in a temp file before writing to the live path. Postgres uses pg_reload_conf, Redis uses CONFIG REWRITE, app uses supervisorctl restart and polls for RUNNING state (with 40-line log tail on failure).",
+      "body": {
+        "filename": "string (path relative to service root, e.g. 'app/cache.py', 'postgres/postgresql.conf', 'redis/redis.conf')",
+        "content": "string (full file content to write)"
+      },
+      "response": {
+        "ok": "boolean",
+        "reloaded_service": "string ('app' | 'postgres' | 'redis')",
+        "reload_ms": "number (time taken in ms)",
+        "status": "string ('reloaded' | 'running' | 'compile_error' | 'fatal')",
+        "error": "string|null (error message if not ok)",
+        "log_tail": "string|null (last 40 lines of supervisor app log if app restart fails)"
+      },
+      "errors": { "403": "session does not belong to this user", "404": "session not found", "503": "no backend loaded" }
+    },
+    "cheatsheet": {
+      "method": "GET",
+      "path": "/api/session/{session_id}/cheatsheet/{service}",
+      "auth": "none",
+      "description": "Get context-aware command cheatsheet for a service tab. Postgres commands include scenario-specific database name.",
+      "response": {
+        "service": "string",
+        "commands": "string[] (shell commands relevant to the service)"
+      }
+    },
+    "codefile": {
+      "method": "GET",
+      "path": "/api/session/{session_id}/codefile/{filename}",
+      "auth": "none",
+      "description": "Read a code/config file from the scenario's infra directory. Tries: state dir, state/app, scenario/app (shared), scenario root. Returns language hint based on file extension.",
+      "response": {
+        "filename": "string",
+        "content": "string (file contents, or placeholder if not found)",
+        "language": "string (python | javascript | yaml | ini | json | bash | sql | markdown | text)"
+      },
+      "errors": { "404": "session not found" }
+    }
   },
+
   "internals": {
-    "redis": { "method": "GET", "path": "/api/session/{session_id}/internals/redis" },
-    "postgres": { "method": "GET", "path": "/api/session/{session_id}/internals/postgres" }
+    "postgres": {
+      "method": "GET",
+      "path": "/api/session/{session_id}/internals/postgres",
+      "auth": "none",
+      "description": "Postgres internals snapshot: connection pool stats, index hit rate, pg_stat_activity summary",
+      "response": {
+        "available": "boolean",
+        "connections": "{ total: number, active: number, idle: number, waiting: number, max: number }",
+        "index_hit_rate": "number (percentage)",
+        "active_queries": "array of { pid, query, state, wait_event, duration_ms }"
+      },
+      "errors": { "404": "session not found", "503": "no backend loaded" }
+    },
+    "redis": {
+      "method": "GET",
+      "path": "/api/session/{session_id}/internals/redis",
+      "auth": "none",
+      "description": "Redis internals snapshot: memory, keyspace, hit ratio, commands/sec",
+      "response": {
+        "available": "boolean",
+        "memory_mb": "number",
+        "hit_ratio": "number (percentage)",
+        "commands_per_sec": "number",
+        "keys": "number (total keys)",
+        "clients": "number (connected clients)"
+      },
+      "errors": { "404": "session not found", "503": "no backend loaded" }
+    },
+    "kafka": {
+      "method": "GET",
+      "path": "/api/session/{session_id}/internals/kafka",
+      "auth": "none",
+      "description": "Kafka internals snapshot: partition details, consumer group lag, member assignments. Merges data from both the Kafka broker (via metrics_collector) and the app container (/kafka-state endpoint) for partition-to-member mapping and pubsub status.",
+      "response": {
+        "available": "boolean",
+        "partitions": "array of { partition: number, leader: number, replicas: number[], isr: number[], lag: number, member: string }",
+        "analytics": "{ members: number, lag: number }",
+        "pubsub": "{ enabled: boolean, members: number, lag: number, consumed: number }"
+      },
+      "errors": { "404": "session not found", "503": "no backend loaded" }
+    },
+    "cassandra": {
+      "method": "GET",
+      "path": "/api/session/{session_id}/internals/cassandra",
+      "auth": "none",
+      "description": "Cassandra LSM-tree internals: write path pipeline (commit log, memtable, SSTable stages), compaction stats, read repair probability. Proxied to app container's /internals/lsm endpoint.",
+      "response": {
+        "available": "boolean",
+        "stages": "object (commit_log, memtable, sstable pipeline stages)",
+        "compaction_cycles": "number",
+        "read_repair_probability": "number"
+      },
+      "errors": { "404": "session not found", "503": "no backend loaded" }
+    },
+    "elasticsearch": {
+      "method": "GET",
+      "path": "/api/session/{session_id}/internals/elasticsearch",
+      "auth": "none",
+      "description": "Elasticsearch internals: index refresh lag, shard assignment, query explain, document count. Gathers data from app container's /es-stats endpoint and ES cluster health API.",
+      "response": {
+        "available": "boolean",
+        "index_lag_ms": "number",
+        "shard_count": "number",
+        "doc_count": "number",
+        "cluster_health": "string"
+      },
+      "errors": { "404": "session not found", "503": "no backend loaded" }
+    }
   },
+
   "components": {
-    "add": { "method": "POST", "path": "/api/session/{session_id}/component", "body": { "component": "string" }, "response": { "ok": "boolean", "component": "string", "status": "string" } },
-    "remove": { "method": "DELETE", "path": "/api/session/{session_id}/component/{component}", "response": { "ok": "boolean", "component": "string" } }
+    "add": {
+      "method": "POST",
+      "path": "/api/session/{session_id}/component",
+      "auth": "optional (X-User-Tag header for ownership check)",
+      "description": "Add a component (e.g. redis, kafka) to a running session at runtime. Triggers a component_added SSE event on the metrics stream.",
+      "body": { "component": "string (component id, e.g. 'redis', 'kafka')" },
+      "response": {
+        "ok": "boolean",
+        "component": "string",
+        "status": "string ('running')",
+        "opens_file": "string|null (path to the code file that configures this component)"
+      },
+      "errors": { "400": "component cannot be added", "403": "session does not belong to this user", "404": "session not found", "422": "missing component field", "500": "component add failed" }
+    },
+    "remove": {
+      "method": "DELETE",
+      "path": "/api/session/{session_id}/component/{component}",
+      "auth": "optional (X-User-Tag header for ownership check)",
+      "description": "Remove a component from a running session. Triggers a component_removed SSE event on the metrics stream.",
+      "response": { "component": "string", "status": "string ('removed')" },
+      "errors": { "400": "component cannot be removed", "403": "session does not belong to this user", "404": "session not found", "500": "component remove failed" }
+    }
   },
-  "diagnose": { "method": "POST", "path": "/api/session/{session_id}/diagnose", "body": { "message": "string", "context": { "current_state": "string", "current_metrics": "object", "tier": "number", "concept_target": "string", "history": "array" } }, "response": { "reply": "string", "intent_detected": "string|null", "next_state": "string|null", "show_hint": "boolean" } },
-  "traffic": { "method": "POST", "path": "/api/session/{session_id}/traffic", "body": { "virtual_users": "number" } }
+
+  "diagnose": {
+    "chat": {
+      "method": "POST",
+      "path": "/api/session/{session_id}/diagnose",
+      "auth": "optional (X-User-Tag header for ownership check)",
+      "description": "Socratic tutor powered by Claude Opus 4.5. Takes user's diagnosis attempt, current metrics, and conversation history. Returns a single Socratic question (never the answer). Capped at 30 calls per session. Falls back to error message on rate limit / timeout / API error.",
+      "body": {
+        "message": "string (user's diagnosis attempt)",
+        "context": {
+          "current_state": "string",
+          "current_metrics": "object (live metrics snapshot)",
+          "tier": "number (current tier, default 1)",
+          "concept_target": "string (target concept slug for concept-first navigation)",
+          "history": "array of { role: 'user'|'assistant', content: string }"
+        }
+      },
+      "response": {
+        "reply": "string (Socratic question or cap/error message)",
+        "intent_detected": "string|null",
+        "next_state": "string|null",
+        "show_hint": "boolean"
+      },
+      "errors": { "403": "session does not belong to this user", "404": "session not found" }
+    }
+  },
+
+  "assist": {
+    "chat": {
+      "method": "POST",
+      "path": "/api/session/{session_id}/assist",
+      "auth": "optional (X-User-Tag header for ownership check)",
+      "type": "SSE",
+      "description": "AI assistant powered by NVIDIA Qwen (configurable via AI_API_KEY / AI_BASE_URL / AI_MODEL env vars). Streaming token-by-token. Given code context (active file + content) and/or terminal output, provides expert guidance on debugging and infrastructure diagnosis.",
+      "body": {
+        "message": "string",
+        "history": "array of { role: string, content: string } (conversation history)",
+        "code_context": "object|null { path: string, language: string, content: string }",
+        "terminal_context": "string|null (recent terminal output)"
+      },
+      "events": {
+        "token": "{ token: string } — single token of the response",
+        "done": "{ done: true } — stream complete",
+        "error": "{ error: string } — API error occurred"
+      },
+      "errors": { "403": "session does not belong to this user", "503": "AI_API_KEY not configured" }
+    }
+  },
+
+  "traffic": {
+    "set": {
+      "method": "POST",
+      "path": "/api/session/{session_id}/traffic",
+      "auth": "optional (X-User-Tag header for ownership check)",
+      "description": "Start or stop synthetic load (k6) against the session's app. Virtual users are scaled by VU_SCALE_FACTOR to actual k6 VUs. Setting virtual_users=0 stops traffic.",
+      "body": { "virtual_users": "number (display VU count, scaled to actual k6 VUs)" },
+      "response": {
+        "ok": "boolean",
+        "actual_vus": "number (actual k6 virtual users)",
+        "display_vus": "number (display VU count as shown to user)",
+        "estimated_rps": "number (estimated requests/sec: actual_vus * RPS_PER_VU)"
+      },
+      "errors": { "403": "session does not belong to this user" }
+    }
+  },
+
+  "heartbeat": {
+    "ws": {
+      "method": "GET",
+      "path": "/api/session/{session_id}/heartbeat",
+      "auth": "none",
+      "type": "WebSocket",
+      "description": "WebSocket keepalive for session liveness tracking. Client sends any text; server updates last_heartbeat timestamp. Heartbeat timeout (no messages for 120s) triggers auto-destroy unless a terminal WS is also connected. Auto-recovers from saved state if session containers were reaped.",
+      "protocol": {
+        "client_to_server": "any text (ping/keepalive)",
+        "server_to_client": "none (or { error: 'session not found' } then close 4004)"
+      }
+    }
+  },
+
+  "logs": {
+    "stream": {
+      "method": "GET",
+      "path": "/api/session/{session_id}/logs",
+      "auth": "none",
+      "type": "SSE",
+      "description": "SSE stream of container logs for all services in the session. Drains a replay buffer of recent logs first, then pushes new log entries in real-time. Supports server-side grep filtering (substring or regex) to reduce bandwidth.",
+      "query": {
+        "grep": "string (optional, filter term)",
+        "caseSensitive": "boolean (default false)",
+        "regexMode": "boolean (default false, when true uses Python re.search)"
+      },
+      "events": {
+        "logs": "{ logs: array of { t: string, level: string, msg: string } } — one or more log entries",
+        "keepalive": "{ keepalive: true } — sent every 30s while stream is idle",
+        "error": "{ error: string } — session not found or no log queue"
+      }
+    }
+  },
+
+  "config": {
+    "scale": {
+      "method": "GET",
+      "path": "/api/config/scale",
+      "auth": "none",
+      "description": "Get traffic scaling configuration constants. Used by the frontend to render the traffic slider with correct scale labels.",
+      "response": {
+        "vu_scale_factor": "number (display VUs divided by this = actual k6 VUs)",
+        "max_actual_vus": "number (hard cap on actual k6 VUs)",
+        "rps_per_vu": "number (estimated requests/sec per k6 VU)",
+        "display_scale": "number (same as vu_scale_factor, for frontend convenience)"
+      }
+    }
+  }
 }

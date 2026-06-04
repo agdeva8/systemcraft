@@ -97,9 +97,11 @@ function eventTypeColor(type) {
 
 export default function LoadConsolePanel() {
   const ctx = useContext(SessionCtx)
-  const { metrics, trafficRunning, trafficStarting, stopTraffic, sessionId } = ctx
+  const { metrics, trafficRunning, trafficStarting, stopTraffic, sessionId, scenario, runningComponents } = ctx
   const m = metrics || {}
   const traffic = m.traffic || {}
+  const isStreamProc = scenario === 'stream_proc'
+  const hasKafka = Array.isArray(runningComponents) && runningComponents.includes('kafka')
   const [stoppingPhase, setStoppingPhase] = useState(null) // null | "stopping" | "stopped"
   const [events, setEvents] = useState({ produced: [], consumed: [] })
   const [aggregates, setAggregates] = useState({ aggregates: [], total_events: 0, distinct_types: 0 })
@@ -256,7 +258,8 @@ export default function LoadConsolePanel() {
         </button>
       </div>
 
-      {/* Pipeline legend (compact one-liner) */}
+      {/* Pipeline legend (compact one-liner) -- only for stream_proc or when kafka is active */}
+      {(isStreamProc || hasKafka) && (
       <div style={{
         fontSize: '0.5rem',
         color: C.ink4,
@@ -270,6 +273,7 @@ export default function LoadConsolePanel() {
       }}>
         k6 → App → Kafka (topic <span style={{ color: C.ink2, fontWeight: 600 }}>events</span>, {partitionCount} partitions) → {consumerCount} consumer workers → Postgres
       </div>
+      )}
 
       {/* Traffic in */}
       <InspectorSection title="Traffic in">

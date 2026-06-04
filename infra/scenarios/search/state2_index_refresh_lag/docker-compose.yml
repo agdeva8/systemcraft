@@ -1,0 +1,37 @@
+version: "3.9"
+
+# ── State 2: Index Refresh Lag ────────────────────────────────────────────
+# Elasticsearch with 60s refresh interval. Newly posted jobs are indexed but
+# NOT searchable until the next periodic refresh cycle.
+# Users searching immediately after a job is posted see stale results.
+# Fix: POST /control/refresh-interval {"interval": "1s"} restores NRT search.
+#
+# Boot: docker compose -p sc-test -f infra/scenarios/search/state2_index_refresh_lag/docker-compose.yml up -d
+# Test: curl -X POST http://localhost:8080/jobs -H 'Content-Type: application/json' -d '{"title":"Test","company":"Co","description":"unique keyword xyz789"}'
+#       curl "http://localhost:8080/search?q=xyz789"  ← returns 0 results until next refresh
+#       curl -X POST http://localhost:8080/control/force-refresh
+#       curl "http://localhost:8080/search?q=xyz789"  ← now returns the result
+# Tear: docker compose -p sc-test -f infra/scenarios/search/state2_index_refresh_lag/docker-compose.yml down -v
+
+services:
+  session:
+    image: sc/search-state2_index_refresh_lag:latest
+    container_name: sc-test-session
+    ports:
+      - "8080:8080"
+      - "5432"
+      - "9200"
+      - "9300"
+      - "8765"
+    deploy:
+      resources:
+        limits:
+          cpus: "2.5"
+          memory: 3072M
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 60s

@@ -58,9 +58,7 @@ if [ "$ENABLE_KAFKA" = "true" ]; then
     KAFKA_DATA=/var/lib/kafka/data
     mkdir -p "$KAFKA_DATA"
 
-    KAFKA_CLUSTER_ID=$(/opt/kafka/bin/kafka-storage.sh random-uuid)
-    echo "Generated Kafka cluster ID: $KAFKA_CLUSTER_ID"
-
+    # Always write server.properties — idempotent, safe to overwrite on every boot
     cat > /opt/kafka/config/kraft/server.properties <<EOFKAFKA
 process.roles=broker,controller
 node.id=1
@@ -76,8 +74,15 @@ transaction.state.log.replication.factor=1
 transaction.state.log.min.isr=1
 EOFKAFKA
 
-    /opt/kafka/bin/kafka-storage.sh format -t "$KAFKA_CLUSTER_ID" -c /opt/kafka/config/kraft/server.properties
-    echo "Kafka storage formatted"
+    # Format KRaft storage only on first boot — meta.properties is the sentinel
+    if [ ! -f "$KAFKA_DATA/meta.properties" ]; then
+        KAFKA_CLUSTER_ID=$(/opt/kafka/bin/kafka-storage.sh random-uuid)
+        echo "Generated Kafka cluster ID: $KAFKA_CLUSTER_ID"
+        /opt/kafka/bin/kafka-storage.sh format -t "$KAFKA_CLUSTER_ID" -c /opt/kafka/config/kraft/server.properties
+        echo "Kafka storage formatted"
+    else
+        echo "Kafka storage already formatted (meta.properties exists — skipping format)"
+    fi
 else
     echo "Kafka disabled (ENABLE_KAFKA=false, INGEST_MODE=${INGEST_MODE:-async})"
 fi
@@ -99,6 +104,9 @@ export KAFKA_PARTITIONS="${KAFKA_PARTITIONS:-1}"
 export KAFKA_CONSUMERS="${KAFKA_CONSUMERS:-1}"
 export EVENT_PROCESS_DELAY_MS="${EVENT_PROCESS_DELAY_MS:-0}"
 export LOG_SAMPLE_RATE="${LOG_SAMPLE_RATE:-1}"
+export ENABLE_KAFKA="${ENABLE_KAFKA:-false}"
+export ENABLE_AT_LEAST_ONCE_DEMO="${ENABLE_AT_LEAST_ONCE_DEMO:-false}"
+export CONSUMER_CRASH_EVERY_N="${CONSUMER_CRASH_EVERY_N:-500}"
 EOFENV
 chmod 644 /etc/app_env
 
@@ -142,7 +150,7 @@ EOFKAFKASUP
 # App — priority=30 (sources /etc/app_env for reliable env injection)
 cat > /etc/supervisor/conf.d/app.conf <<EOFAPPSUP
 [program:app]
-command=/bin/bash -c ". /etc/app_env && exec uvicorn main:app --host 0.0.0.0 --port 8080"
+command=/bin/bash -c ". /etc/app_env && exec uvicorn main:app --host :: --port 8080"
 user=root
 autostart=true
 autorestart=true

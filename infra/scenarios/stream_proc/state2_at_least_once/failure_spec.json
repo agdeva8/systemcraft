@@ -1,0 +1,38 @@
+{
+  "state": "state2_at_least_once",
+  "description": "Kafka async produce+consume — consumer deliberately crashes after processing 500 messages BEFORE committing offset. Demonstrates at-least-once delivery: messages replayed → duplicate event_counts. Consumer lag spikes during crash/recovery windows, no permanent message loss.",
+  "single_container": true,
+  "components": {
+    "running": ["kafka", "postgres", "app"],
+    "addable": [],
+    "required_to_advance": []
+  },
+  "machine_config": {
+    "app": {
+      "image": "sc/stream_proc-state2_at_least_once:latest",
+      "memory_mb": 2048,
+      "nano_cpus": 1500000000,
+      "environment": {
+        "INGEST_MODE": "async",
+        "ENABLE_KAFKA": "true",
+        "DATABASE_URL": "postgresql://postgres@localhost:5432/analytics",
+        "KAFKA_BOOTSTRAP": "localhost:9092",
+        "KAFKA_PARTITIONS": "6",
+        "KAFKA_CONSUMERS": "6",
+        "DB_POOL_SIZE": "20",
+        "PG_MAX_CONNECTIONS": "100",
+        "ENABLE_AT_LEAST_ONCE_DEMO": "true",
+        "CONSUMER_CRASH_EVERY_N": "500"
+      }
+    }
+  },
+  "failure_thresholds": {
+    "at_least_once_crash_count_gt": 1,
+    "at_least_once_duplicate_msgs_gt": 50,
+    "kafka_consumer_lag_gt": 0,
+    "messages_consumed_total_gt": 1000,
+    "latency_p99_ms_lt": 100,
+    "error_rate_pct_lt": 5
+  },
+  "note": "Consumer crashes BEFORE committing offsets — on restart, uncommitted messages are re-read and written again (at-least-once). Duplicate counts appear in event_counts. Consumer lag is non-zero during crash windows because the group rebalances. Ingest remains fast (p99<100ms) because Kafka absorbs the firehose. The key learning: downstream consumers MUST be idempotent when using at-least-once delivery."
+}

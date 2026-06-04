@@ -1,6 +1,7 @@
 {
   "state": "state0_baseline",
   "description": "Sync writes to Postgres — no Kafka. Small DB pool (5) exhausts under concurrent ingest → connection queueing, high latency, errors.",
+  "single_container": true,
   "components": {
     "running": ["postgres", "app"],
     "addable": ["kafka"],

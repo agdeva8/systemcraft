@@ -1,6 +1,7 @@
 {
   "state": "state3_hotkey",
-  "description": "HOT_KEY=viral001 causes 80% of traffic to hit one Redis key. Redis single-threaded CPU saturates. Fix: in-process L1 cache for top-N hot keys.",
+  "description": "HOT_KEY=abc123 causes 80% of traffic to hit one Redis key. Redis single-threaded CPU saturates. Fix: in-process L1 cache for top-N hot keys.",
+  "single_container": true,
   "components": {
     "running": ["postgres", "app", "redis"],
     "addable": [],

@@ -1,6 +1,7 @@
 {
   "state": "state0_baseline",
   "description": "Postgres only, no cache. Connection pool exhausts at ~3000 req/s — connections, not CPU, are the bottleneck.",
+  "single_container": true,
   "components": {
     "running": ["postgres", "app"],
     "addable": ["redis"],

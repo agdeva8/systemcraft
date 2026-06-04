@@ -1,0 +1,30 @@
+{
+  "state": "state0_baseline",
+  "description": "No transaction wrapping — separate auto-committed UPDATEs for debit and credit. Race window (15ms) between debit commit and credit commit enables double-spend under concurrent transfers. System balance drifts below $100,000.",
+  "single_container": true,
+  "components": {
+    "running": ["postgres", "app"],
+    "addable": [],
+    "required_to_advance": []
+  },
+  "machine_config": {
+    "app": {
+      "image": "sc/consistency-state0_baseline:latest",
+      "memory_mb": 2048,
+      "nano_cpus": 1500000000,
+      "environment": {
+        "TRANSFER_MODE": "no_txn",
+        "DATABASE_URL": "postgresql://postgres@localhost:5432/consistency",
+        "DB_POOL_SIZE": "20",
+        "RACE_WINDOW_MS": "15",
+        "PG_MAX_CONNECTIONS": "100"
+      }
+    }
+  },
+  "failure_thresholds": {
+    "double_spend_total_gt": 0,
+    "consistency_gap_gt": 0,
+    "error_rate_pct_gt": 0
+  },
+  "note": "Each transfer: SELECT balance → UPDATE debit (auto-commit) → [15ms race window] → UPDATE credit (auto-commit). Concurrent transfers on same account can both read the stale balance before either debit commits. Credit failures after debit commit = permanent money loss. Total system balance drifts from $100,000."
+}

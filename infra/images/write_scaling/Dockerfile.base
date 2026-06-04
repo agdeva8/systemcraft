@@ -1,0 +1,52 @@
+FROM python:3.11-slim-bookworm AS base
+
+# Install runtimes: postgres 15, redis, supervisord, build tools
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+    zsh \
+    vim nano less tree jq wget git lsof net-tools dnsutils iputils-ping htop \
+    zsh-syntax-highlighting zsh-autosuggestions \
+    postgresql-15 postgresql-client-15 \
+    redis-server \
+    supervisor \
+    libpq-dev \
+    curl procps ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /var/log/supervisor /etc/supervisor/conf.d \
+    && rm -rf /var/lib/postgresql/15/main \
+    && chsh -s /usr/bin/zsh root
+
+# Python deps (shared across all states)
+COPY infra/scenarios/write_scaling/app/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt \
+    && pip install --no-cache-dir websockets
+
+# App source
+COPY infra/scenarios/write_scaling/app /app
+WORKDIR /app
+
+# Expose ports: 8080 (app), 5432 (postgres), 6379 (redis), 8765 (term_service)
+EXPOSE 8080 5432 6379 8765
+
+# Copy supervisord config
+COPY infra/images/write_scaling/supervisord.conf /etc/supervisor/supervisord.conf
+
+# Copy PTY bridge for terminals
+COPY infra/images/shared/term_service.py /term_service.py
+
+# Copy init script and shell configs
+COPY infra/images/write_scaling/init.sh /init.sh
+COPY infra/images/write_scaling/.zshrc /root/.zshrc
+COPY infra/images/write_scaling/.psqlrc /root/.psqlrc
+COPY infra/images/write_scaling/redis-cli.sh /redis-cli.sh
+RUN chmod +x /init.sh /redis-cli.sh \
+    && mkdir -p /root/redis-zdotdir \
+    && printf '%s\n' \
+        "PROMPT='redis> '" \
+        "alias keys='redis-cli KEYS \"*\"'" \
+        "alias qlen='redis-cli LLEN pastebin:write_queue'" \
+        "alias qpeek='redis-cli LRANGE pastebin:write_queue 0 5'" \
+        "alias info='redis-cli INFO'" \
+        "alias mem='redis-cli INFO memory'" \
+        > /root/redis-zdotdir/.zshrc
+
+ENTRYPOINT ["/init.sh"]

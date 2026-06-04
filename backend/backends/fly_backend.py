@@ -267,22 +267,28 @@ class FlyBackend:
             raise ComponentBootError(f"{component} health check timed out after {timeout}s")
 
         # Phase 2: if component exposes ports, verify container HTTP health
+        # Use a BARE client (no FlyV1 auth) — the Fly API token must not leak
+        # to application containers over the 6PN health-check path.
         if spec.ports and private_ip:
             first_port = list(spec.ports.keys())[0]
             port_num = int(first_port.split("/")[0])
             health_url = f"http://[{private_ip}]:{port_num}/health"
             remaining = deadline - time.time()
             http_deadline = time.time() + max(remaining, 30.0)
-            while time.time() < http_deadline:
-                try:
-                    hresp = await client.get(health_url)
-                    if hresp.status_code == 200:
-                        total_elapsed = time.time() - (deadline - timeout)
-                        logger.info("%s HTTP healthy after %.1fs", component, total_elapsed)
-                        return
-                except Exception:
-                    pass
-                await asyncio.sleep(1.0)
+            async with httpx.AsyncClient(timeout=5.0) as bare_client:
+                while time.time() < http_deadline:
+                    try:
+                        hresp = await bare_client.get(health_url)
+                        if hresp.status_code == 200:
+                            total_elapsed = time.time() - (deadline - timeout)
+                            logger.info("%s HTTP healthy after %.1fs", component, total_elapsed)
+                            return
+                    except Exception as e:
+                        logger.debug(
+                            "%s HTTP health check retry: %s → %s",
+                            component, health_url, e,
+                        )
+                    await asyncio.sleep(1.0)
             raise ComponentBootError(
                 f"{component} HTTP health check failed at {health_url} after machine started"
             )

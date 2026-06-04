@@ -1,0 +1,81 @@
+FROM python:3.11-slim-bookworm AS base
+
+# Install runtimes: Postgres 15, Java 17 (for Elasticsearch), supervisord, build tools
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+    zsh \
+    vim nano less tree jq wget git lsof net-tools dnsutils iputils-ping htop \
+    zsh-syntax-highlighting zsh-autosuggestions \
+    postgresql-15 postgresql-client-15 \
+    supervisor \
+    libpq-dev \
+    curl procps ca-certificates \
+    gnupg \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /var/log/supervisor /etc/supervisor/conf.d \
+    && rm -rf /var/lib/postgresql/15/main \
+    && chsh -s /usr/bin/zsh root
+
+# Install Temurin JDK 17 for Elasticsearch
+RUN wget -qO - https://packages.adoptium.net/artifactory/api/gpg/key/public | gpg --dearmor -o /usr/share/keyrings/adoptium.gpg \
+    && echo "deb [signed-by=/usr/share/keyrings/adoptium.gpg] https://packages.adoptium.net/artifactory/deb bookworm main" > /etc/apt/sources.list.d/adoptium.list \
+    && apt-get update -qq \
+    && apt-get install -y -qq --no-install-recommends temurin-17-jdk \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV JAVA_HOME=/usr/lib/jvm/temurin-17-jdk-amd64
+ENV ES_JAVA_HOME=/usr/lib/jvm/temurin-17-jdk-amd64
+
+# Download and install Elasticsearch 8.17.4 (single-node, security disabled for dev)
+RUN wget -q https://artifacts.elastic.co/downloads/elasticsearch/elasticsearch-8.17.4-linux-x86_64.tar.gz -O /tmp/es.tgz \
+    && mkdir -p /opt \
+    && tar xzf /tmp/es.tgz -C /opt \
+    && mv /opt/elasticsearch-8.17.4 /opt/elasticsearch \
+    && rm /tmp/es.tgz \
+    && mkdir -p /var/lib/elasticsearch/data /var/log/elasticsearch
+
+# Create elasticsearch user for running ES (must not be root)
+RUN useradd -r -m -s /bin/bash elasticsearch || true \
+    && chown -R elasticsearch:elasticsearch /opt/elasticsearch /var/lib/elasticsearch /var/log/elasticsearch
+
+# Configure Elasticsearch: single-node, no security, 512MB heap
+RUN cat > /opt/elasticsearch/config/elasticsearch.yml <<EOF
+cluster.name: job-board
+node.name: node-1
+path.data: /var/lib/elasticsearch/data
+path.logs: /var/log/elasticsearch
+network.host: 0.0.0.0
+http.port: 9200
+transport.port: 9300
+discovery.type: single-node
+xpack.security.enabled: false
+xpack.security.enrollment.enabled: false
+xpack.security.http.ssl.enabled: false
+xpack.security.transport.ssl.enabled: false
+EOF
+
+# Python deps (shared across all states)
+COPY infra/scenarios/search/app/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt \
+    && pip install --no-cache-dir websockets
+
+# App source
+COPY infra/scenarios/search/app /app
+WORKDIR /app
+
+# Expose ports: 8080 (app), 5432 (postgres), 9200 (ES HTTP), 9300 (ES transport), 8765 (term_service)
+EXPOSE 8080 5432 9200 9300 8765
+
+# Copy supervisord config
+COPY infra/images/search/supervisord.conf /etc/supervisor/supervisord.conf
+
+# Copy in-container PTY bridge
+COPY infra/images/shared/term_service.py /term_service.py
+
+# Copy init script and config files
+COPY infra/images/search/init.sh /init.sh
+COPY infra/images/search/preinit-postgres.sh /preinit-postgres.sh
+COPY infra/images/search/.psqlrc /root/.psqlrc
+# .zshrc created at runtime by init.sh
+RUN chmod +x /init.sh /preinit-postgres.sh
+
+ENTRYPOINT ["/init.sh"]

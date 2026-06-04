@@ -158,6 +158,55 @@ CAP theorem is important. It sets the stage for how you approach your design in 
 
 But it doesn't need to be complicated. Just ask yourself: "Does every read need to read the most recent write?" If the answer is yes, you need to prioritize consistency. If the answer is no, you can prioritize availability.
 
+## SystemCraft: Eventual Consistency in Fan-Out Systems
+
+Eventual consistency is a consistency model where replicas are allowed to temporarily diverge, with the guarantee that they will converge to the same state if no new updates are made. It is the most common consistency model for systems that prioritize availability (AP in CAP terms).
+
+### The Staleness Window
+
+The key metric for eventual consistency is the **staleness window** -- how long a read can return stale data after a write commits. This window is a function of:
+- Replication lag (async replication between nodes)
+- Cache TTL (how long cached data lives before invalidation)
+- Processing delay (if writes go through an async queue)
+
+### SystemCraft Demo
+
+In the **Fan-Out scenario (state2_write_amplification)**, the system uses a hybrid fan-out approach: writes fan out to both Postgres `feed_entries` and a Redis feed cache. The Redis cache has `FEED_CACHE_TTL=30s`.
+
+When a celebrity user posts, followers reading from Redis see the post immediately (cache hit). But if a follower's cache entry has expired, they fall back to reading from Postgres. And if the cache has not yet been refreshed with the celebrity's latest post, the follower sees a stale feed -- missing that new post for up to 30 seconds.
+
+This is eventual consistency in action. The system guarantees that **eventually** (within 30 seconds) all followers will see the post, but during that window, reads may return stale data. The trade-off is that cached reads are sub-millisecond, while reads that fall through to Postgres are 5-10ms -- a worthwhile exchange for a social feed where seconds of staleness are acceptable.
+
+### Expected Failure Signals
+
+| Signal | Expected Value | What It Means |
+|--------|---------------|---------------|
+| `redis_hit_ratio` | 50-80% | Some reads miss cache, hit PG |
+| `latency_p99_ms` (cache hit) | < 5ms | Fast path |
+| `latency_p99_ms` (cache miss) | 10-50ms | PG fallback |
+| `write_amplification_avg` | > 50x | Each post fans out to 50+ rows |
+| Staleness window | 0-30s | Controlled by `FEED_CACHE_TTL` |
+
+### Diagnostic Commands
+
+```bash
+# Check Redis cache TTL on a feed key
+redis-cli TTL "feed:user:42"
+
+# See cache hit/miss ratio
+redis-cli INFO stats | grep keyspace
+
+# In the app, check feed staleness by comparing PG timestamp vs cache
+curl http://localhost:8000/internals/feed?user_id=42
+```
+
+### Fix Path
+
+Adjust `FEED_CACHE_TTL` based on your consistency requirements:
+- **Lower TTL** (5-10s): tighter consistency, more database reads at cache expiry
+- **Higher TTL** (60-120s): looser consistency, fewer database reads
+- **Write-through invalidation**: actively invalidate feed caches when a followed user posts, eliminating the staleness window entirely at the cost of write complexity
+
 ###### Test Your Knowledge
 
 Take a quick 15 question quiz to test what you've learned.

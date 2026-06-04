@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -67,6 +68,16 @@ session_manager = SessionManager()
 if session_manager.backend is None:
     logger.error("No session backend loaded – API endpoints that require orchestration will fail.")
 
+
+def _resolve_sid(session_id: str) -> str:
+    """Resolve the backend session id for direct backend calls in this module.
+
+    session_manager methods resolve via _bid() internally, but this module
+    calls session_manager.backend.xxx(session_id) directly — those must route
+    through the mapping so transitioned sessions hit the correct container.
+    """
+    return session_manager.resolve_backend_sid(session_id)
+
 SOCRATIC_PROMPT_PATH = Path(__file__).parent.parent / "llm" / "socratic_system_prompt.txt"
 _socratic_prompt: Optional[str] = None
 
@@ -128,6 +139,24 @@ def get_scenario(scenario_id: str):
     if not scenario:
         raise HTTPException(status_code=404, detail=f"scenario {scenario_id!r} not found")
     return scenario
+
+
+@app.get("/api/catalog/concepts")
+def get_concepts():
+    """Flat list of all concepts."""
+    return {"concepts": ALL_CONCEPTS}
+
+
+@app.get("/api/catalog/scenarios")
+def get_scenarios():
+    """Flat list of all scenarios."""
+    return {"scenarios": SCENARIOS}
+
+
+@app.get("/api/catalog/technologies")
+def get_technologies():
+    """Flat list of all technologies."""
+    return {"technologies": TECHNOLOGIES}
 
 
 # ── Users ────────────────────────────────────────────────────────────────────────
@@ -226,7 +255,7 @@ async def create_session(body: CreateSessionBody):
     # If the same (user_tag, scenario, state) already exists, return it — idempotent
     # so page refreshes during long boots don't create duplicate sessions.
     if body.user_tag:
-        for sid, info in session_manager._sessions.items():
+        for sid, info in list(session_manager._sessions.items()):
             if info.get("user_tag") != body.user_tag:
                 continue
             # Same scenario+state → idempotent return
@@ -394,6 +423,7 @@ async def apply_state(session_id: str, body: ApplyStateBody, x_user_tag: str = H
 async def destroy_session(session_id: str, x_user_tag: str = Header("")):
     _verify_session_ownership(session_id, x_user_tag or None)
     await session_manager.destroy_session(session_id)
+    _sse_queues.pop(session_id, None)  # prevent unbounded dict growth
     return {"ok": True}
 
 
@@ -592,7 +622,15 @@ async def metrics_stream(session_id: str):
                     return
                 backend = session_manager.backend
                 if backend:
-                    app_port = await session_manager.get_container_port(session_id, "app", 8080)
+                    try:
+                        app_port = await session_manager.get_container_port(session_id, "app", 8080)
+                    except Exception:
+                        # Session may have been destroyed between info check and port lookup
+                        info = session_manager.get_session_info(session_id)
+                        if not info:
+                            yield f"data: {json.dumps({'error': 'session destroyed'})}\n\n"
+                            return
+                        raise
                     app_host = "localhost"
                     if app_port is None:
                         # Fly backend — app is in separate machine, reach via private IPv6
@@ -600,7 +638,16 @@ async def metrics_stream(session_id: str):
                         if fly_ip:
                             app_host = f"[{fly_ip}]"
                             app_port = 8080
-                    data = await mc.collect(backend, session_id, app_port, app_host=app_host)
+                    data = await mc.collect(backend, _resolve_sid(session_id), app_port, app_host=app_host)
+                    # For stream_proc sessions, enrich with Kafka internals (partition lag, throughput)
+                    if info.get("scenario") == "stream_proc" and "kafka" in info.get("running_components", []):
+                        try:
+                            data = await mc.enrich_stream_proc_metrics(
+                                backend, _resolve_sid(session_id), data,
+                                app_host=app_host, app_port=app_port,
+                            )
+                        except Exception as kafka_exc:
+                            logger.debug("Kafka enrichment skipped for session %s: %s", session_id[:8], kafka_exc)
                 else:
                     data = {"error": "no backend", "ts": int(time.time() * 1000)}
                 # Always include current component state so frontend stays in sync
@@ -850,13 +897,38 @@ async def diagnose(session_id: str, body: DiagnoseBody, x_user_tag: str = Header
     # Return a mock response when no API key is set
     if not api_key:
         return {"reply": "The Socratic tutor is not available - no API key configured.", "intent_detected": None, "next_state": None, "show_hint": False}
-    response = client.messages.create(
-        model="claude-opus-4-5",
-        max_tokens=512,
-        system=system,
-        messages=messages,
-    )
-    reply = response.content[0].text
+    try:
+        response = client.messages.create(
+            model=os.getenv("ANTHROPIC_MODEL", "claude-opus-4-5-20250514"),
+            max_tokens=512,
+            system=system,
+            messages=messages,
+        )
+        reply = response.content[0].text
+    except anthropic.RateLimitError:
+        logger.warning(f"[session={session_id}] Anthropic rate limit exceeded")
+        return {
+            "reply": "The Socratic tutor is temporarily unavailable — API error. Please try again in a moment.",
+            "intent_detected": None,
+            "next_state": None,
+            "show_hint": False,
+        }
+    except anthropic.APITimeoutError:
+        logger.warning(f"[session={session_id}] Anthropic API timeout")
+        return {
+            "reply": "The Socratic tutor is temporarily unavailable — API error. Please try again in a moment.",
+            "intent_detected": None,
+            "next_state": None,
+            "show_hint": False,
+        }
+    except anthropic.APIError as e:
+        logger.warning(f"[session={session_id}] Anthropic API error: {e}")
+        return {
+            "reply": "The Socratic tutor is temporarily unavailable — API error. Please try again in a moment.",
+            "intent_detected": None,
+            "next_state": None,
+            "show_hint": False,
+        }
     return {"reply": reply, "intent_detected": None, "next_state": None, "show_hint": False}
 
 
@@ -962,6 +1034,7 @@ async def terminal_ws(websocket: WebSocket, session_id: str, service: str):
             pass
         return
 
+    bid = _resolve_sid(session_id)
     info = session_manager.get_session_info(session_id)
     if not info:
         try:
@@ -1024,7 +1097,7 @@ async def terminal_ws(websocket: WebSocket, session_id: str, service: str):
 
         while time.time() < deadline:
             try:
-                return await backend.exec_in_component(session_id, service, shell_cmd, tty=True)
+                return await backend.exec_in_component(bid, service, shell_cmd, tty=True)
             except Exception as e:
                 msg = str(e)
 
@@ -1038,7 +1111,7 @@ async def terminal_ws(websocket: WebSocket, session_id: str, service: str):
                     await send_status(f"container {action} (attempt {recovery_attempts}/{MAX_RECOVERY})")
                     if recovery_attempts == MAX_RECOVERY:
                         try:
-                            await backend.destroy_session(session_id)
+                            await backend.destroy_session(bid)
                         except Exception:
                             pass
                     await session_manager.ensure_containers(session_id)
@@ -1115,6 +1188,7 @@ async def terminal_ws(websocket: WebSocket, session_id: str, service: str):
     finally:
         for task in [reader_task, ping_task]:
             task.cancel()
+        await asyncio.gather(reader_task, ping_task, return_exceptions=True)
         try:
             await exec_handle.close()
         except Exception:
@@ -1130,8 +1204,6 @@ class ConfigBody(BaseModel):
 
 @app.post("/api/session/{session_id}/config")
 async def apply_config(session_id: str, body: ConfigBody, x_user_tag: str = Header("")):
-    import base64
-
     backend = session_manager.backend
     if not backend:
         raise HTTPException(status_code=503, detail="no backend loaded")
@@ -1140,6 +1212,7 @@ async def apply_config(session_id: str, body: ConfigBody, x_user_tag: str = Head
     if not info:
         raise HTTPException(status_code=404, detail="session not found")
     _verify_session_ownership(session_id, x_user_tag or None)
+    bid = _resolve_sid(session_id)
     t0 = time.time()
 
     prefix = body.filename.split("/")[0]
@@ -1165,7 +1238,7 @@ async def apply_config(session_id: str, body: ConfigBody, x_user_tag: str = Head
         encoded = base64.b64encode(body.content.encode()).decode()
         write_tmp_cmd = ["sh", "-c", f"echo {encoded} | base64 -d > {tmp_path}"]
         try:
-            handle = await backend.exec_in_component(session_id, target_component, write_tmp_cmd, tty=False)
+            handle = await backend.exec_in_component(bid, target_component, write_tmp_cmd, tty=False)
             output = b""
             while True:
                 chunk = await handle.recv()
@@ -1185,7 +1258,7 @@ async def apply_config(session_id: str, body: ConfigBody, x_user_tag: str = Head
 
         compile_cmd = ["python3", "-m", "py_compile", tmp_path]
         try:
-            handle = await backend.exec_in_component(session_id, target_component, compile_cmd, tty=False)
+            handle = await backend.exec_in_component(bid, target_component, compile_cmd, tty=False)
             compile_output = b""
             while True:
                 chunk = await handle.recv()
@@ -1196,7 +1269,7 @@ async def apply_config(session_id: str, body: ConfigBody, x_user_tag: str = Head
         except Exception as e:
             # cleanup temp file
             try:
-                h = await backend.exec_in_component(session_id, target_component, ["rm", "-f", tmp_path], tty=False)
+                h = await backend.exec_in_component(bid, target_component, ["rm", "-f", tmp_path], tty=False)
                 await h.recv()
                 await h.close()
             except Exception:
@@ -1217,7 +1290,7 @@ async def apply_config(session_id: str, body: ConfigBody, x_user_tag: str = Head
             err_text = err_text.replace(tmp_path, body.filename)
             # cleanup temp file
             try:
-                h = await backend.exec_in_component(session_id, target_component, ["rm", "-f", tmp_path], tty=False)
+                h = await backend.exec_in_component(bid, target_component, ["rm", "-f", tmp_path], tty=False)
                 await h.recv()
                 await h.close()
             except Exception:
@@ -1233,7 +1306,7 @@ async def apply_config(session_id: str, body: ConfigBody, x_user_tag: str = Head
 
         # compile passed — clean up temp file
         try:
-            h = await backend.exec_in_component(session_id, target_component, ["rm", "-f", tmp_path], tty=False)
+            h = await backend.exec_in_component(bid, target_component, ["rm", "-f", tmp_path], tty=False)
             await h.recv()
             await h.close()
         except Exception:
@@ -1244,7 +1317,7 @@ async def apply_config(session_id: str, body: ConfigBody, x_user_tag: str = Head
     write_cmd = ["sh", "-c", f"echo {encoded} | base64 -d > {dest}"]
 
     try:
-        handle = await backend.exec_in_component(session_id, target_component, write_cmd, tty=False)
+        handle = await backend.exec_in_component(bid, target_component, write_cmd, tty=False)
         output = b""
         while True:
             chunk = await handle.recv()
@@ -1266,7 +1339,7 @@ async def apply_config(session_id: str, body: ConfigBody, x_user_tag: str = Head
     if target_component in ("postgres", "redis"):
         # config-only reload, no process restart
         try:
-            handle = await backend.exec_in_component(session_id, target_component, reload_cmd, tty=False)
+            handle = await backend.exec_in_component(bid, target_component, reload_cmd, tty=False)
             await handle.recv()
             await handle.close()
         except Exception:
@@ -1282,7 +1355,7 @@ async def apply_config(session_id: str, body: ConfigBody, x_user_tag: str = Head
 
     # ── APP: restart via supervisorctl then poll for readiness ──
     try:
-        handle = await backend.exec_in_component(session_id, target_component, reload_cmd, tty=False)
+        handle = await backend.exec_in_component(bid, target_component, reload_cmd, tty=False)
         await handle.recv()
         await handle.close()
     except Exception as e:
@@ -1301,7 +1374,7 @@ async def apply_config(session_id: str, body: ConfigBody, x_user_tag: str = Head
         await asyncio.sleep(0.5)
         try:
             handle = await backend.exec_in_component(
-                session_id, target_component, ["supervisorctl", "status", "app"], tty=False
+                bid, target_component, ["supervisorctl", "status", "app"], tty=False
             )
             status_out = b""
             while True:
@@ -1338,7 +1411,7 @@ async def apply_config(session_id: str, body: ConfigBody, x_user_tag: str = Head
     log_tail = None
     try:
         handle = await backend.exec_in_component(
-            session_id, target_component, ["tail", "-n", "40", "/var/log/supervisor/app.log"], tty=False
+            bid, target_component, ["tail", "-n", "40", "/var/log/supervisor/app.log"], tty=False
         )
         log_out = b""
         while True:
@@ -1494,6 +1567,64 @@ async def internals_kafka(session_id: str):
             pass
 
     return result
+
+
+@app.get("/api/session/{session_id}/internals/cassandra")
+async def internals_cassandra(session_id: str):
+    """Cassandra LSM-tree internals — write path pipeline, compaction stats, read repair.
+
+    Proxies to the Pastebin (write_scaling) app's /internals/lsm endpoint.
+    Returns structured LSM internals: commit log, memtable, SSTable stages,
+    compaction cycles, and estimated read repair probability.
+    """
+    if not session_manager.get_session_info(session_id):
+        raise HTTPException(status_code=404, detail="session not found")
+    backend = session_manager.backend
+    if not backend:
+        raise HTTPException(status_code=503, detail="no backend loaded")
+
+    # Resolve app container connectivity
+    app_port = await session_manager.get_container_port(session_id, "app", 8080)
+    app_host = "localhost"
+    if app_port is None:
+        fly_ip = getattr(backend, 'get_app_ip', lambda _: None)(session_id)
+        if fly_ip:
+            app_host = f"[{fly_ip}]"
+            app_port = 8080
+
+    import cassandra_parser
+    return await cassandra_parser.get_cassandra_internals(
+        backend, session_id, app_port=app_port, app_host=app_host,
+    )
+
+
+@app.get("/api/session/{session_id}/internals/elasticsearch")
+async def internals_elasticsearch(session_id: str):
+    """Elasticsearch internals — index lag, shard assignment, query explain, doc count.
+
+    Gathers index stats via the Job Board (search) app's /es-stats endpoint and
+    supplements with detailed ES cluster health, shard assignment, and query
+    explain data by exec'ing ES API calls inside the app container.
+    """
+    if not session_manager.get_session_info(session_id):
+        raise HTTPException(status_code=404, detail="session not found")
+    backend = session_manager.backend
+    if not backend:
+        raise HTTPException(status_code=503, detail="no backend loaded")
+
+    # Resolve app container connectivity
+    app_port = await session_manager.get_container_port(session_id, "app", 8080)
+    app_host = "localhost"
+    if app_port is None:
+        fly_ip = getattr(backend, 'get_app_ip', lambda _: None)(session_id)
+        if fly_ip:
+            app_host = f"[{fly_ip}]"
+            app_port = 8080
+
+    import elasticsearch_parser
+    return await elasticsearch_parser.get_elasticsearch_internals(
+        backend, session_id, app_port=app_port, app_host=app_host,
+    )
 
 
 # ── Logs SSE stream (push-based, reads from session manager's log queue) ─────

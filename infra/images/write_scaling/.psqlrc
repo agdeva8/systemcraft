@@ -1,0 +1,6 @@
+\set QUIET ON
+\pset null '(null)'
+\pset pager off
+\timing on
+\echo '=== pastebin postgres ==='
+\echo ''

@@ -3,9 +3,15 @@ import logging
 import time
 from typing import Optional
 
+import httpx
+
 from catalog_data import scenario_db_name
 
 logger = logging.getLogger(__name__)
+
+# Estimated average event JSON payload size in bytes (including Kafka overhead).
+# Used to derive throughput_bytes_per_sec from produce/consume message rates.
+_AVG_EVENT_BYTES = 250
 
 _prev: dict = {}  # session_id → {total, errors, ts}
 _cpu_prev: dict = {}  # f"{session_id}:{component}" → {total, idle, ts}
@@ -102,8 +108,6 @@ async def _fetch_app_metrics(
     backend, session_id: str, app_port: Optional[int], app_host: str = "localhost"
 ) -> Optional[str]:
     """Fetch Prometheus text from the app, via host port or in-container curl."""
-    import httpx
-
     if app_port is not None:
         for attempt in range(3):
             try:
@@ -217,6 +221,16 @@ async def collect(backend, session_id: str, app_port: Optional[int] = None, app_
     if raw_kafka_count is not None:
         kafka_consumer_count = int(raw_kafka_count)
 
+    # At-least-once delivery demo counters
+    at_least_once_crashes = None
+    at_least_once_duplicates = None
+    raw_crashes = m.get("at_least_once_crash_total")
+    raw_duplicates = m.get("at_least_once_duplicate_msgs_total")
+    if raw_crashes is not None:
+        at_least_once_crashes = int(raw_crashes)
+    if raw_duplicates is not None:
+        at_least_once_duplicates = int(raw_duplicates)
+
     hit_ratio_raw = m.get("cache_hit_ratio")
     redis_hit_ratio = round(hit_ratio_raw * 100, 1) if hit_ratio_raw is not None else None
     redis_mem = m.get("redis_memory_used_mb")
@@ -260,6 +274,8 @@ async def collect(backend, session_id: str, app_port: Optional[int] = None, app_
         "consume_rate": consume_rate,
         "kafka_consumer_lag": kafka_consumer_lag,
         "kafka_consumer_count": kafka_consumer_count,
+        "at_least_once_crashes": at_least_once_crashes,
+        "at_least_once_duplicates": at_least_once_duplicates,
         "app_cpu": app_cpu,
         "rps": rps,
     }
@@ -368,6 +384,11 @@ def parse_kafka_consumer_groups(text: str) -> dict:
     idx_lag = _col_index("LAG", cols)
     idx_consumer = _col_index("CONSUMER-ID", cols)
 
+    # Guard against missing columns — _col_index returns -1 for not found.
+    # Using -1 as a list index silently grabs the last element, producing garbled data.
+    if idx_partition < 0 or idx_current_offset < 0 or idx_log_end_offset < 0 or idx_lag < 0:
+        return {"available": False, "error": "unexpected kafka column format"}
+
     partitions = []
     consumer_ids: set[str] = set()
 
@@ -407,17 +428,19 @@ def parse_kafka_consumer_groups(text: str) -> dict:
     }
 
 
-async def kafka_internals(backend, session_id: str) -> dict:
+async def kafka_internals(backend, session_id: str, group: str = "", topic: str = "") -> dict:
     """Collect Kafka internals: consumer group lag, partitions, consumer count."""
+    group = group or os.getenv("KAFKA_CONSUMER_GROUP", "analytics")
+    topic = topic or os.getenv("KAFKA_TOPIC", "events")
     desc_cmd = [
         "/opt/kafka/bin/kafka-consumer-groups.sh",
         "--bootstrap-server", "localhost:9092",
-        "--describe", "--group", "analytics",
+        "--describe", "--group", group,
     ]
     topics_cmd = [
         "/opt/kafka/bin/kafka-topics.sh",
         "--bootstrap-server", "localhost:9092",
-        "--describe", "--topic", "events",
+        "--describe", "--topic", topic,
     ]
 
     desc_out, topics_out = await asyncio.gather(
@@ -447,6 +470,104 @@ async def kafka_internals(backend, session_id: str) -> dict:
     parsed["topic"] = topic
     parsed["group"] = "analytics"
     return parsed
+
+
+async def enrich_stream_proc_metrics(
+    backend, session_id: str, base_metrics: dict, app_host: str = "localhost", app_port: Optional[int] = None
+) -> dict:
+    """Enrich base metrics with Kafka internals detail for stream_proc sessions.
+
+    Fetches partition-level consumer lag from the kafka container and merges
+    kafka-state (analytics/pubsub summaries) from the app server.
+
+    Returns a copy of base_metrics with an added 'kafka' key containing:
+      - consumer_lag:  {total, partitions[{partition, current_offset, log_end_offset, lag, member}]}
+      - throughput_bytes_per_sec:  estimated bytes/sec based on message rates
+      - active_consumers:  number of active consumer group members
+      - partition_count:  number of kafka topic partitions
+      - analytics:  {members, lag} summary from the analytics consumer group
+      - pubsub:  {enabled, members, lag, consumed} pubsub-demo group status
+    On failure (kafka not running, unreachable, etc.) logs a debug message and
+    returns a minimal kafka dict with available=False so the frontend can
+    degrade gracefully.
+    """
+    # Attempt to fetch kafka internals (partition-level lag from the broker)
+    kafka_data = await kafka_internals(backend, session_id)
+    available = kafka_data.get("available", False)
+
+    if not available:
+        return base_metrics
+
+    # Default kafka detail structure
+    kafka_detail = {
+        "available": True,
+        "consumer_lag": {
+            "total": kafka_data.get("total_lag", 0),
+            "partitions": kafka_data.get("partitions", []),
+        },
+        "partition_count": kafka_data.get("partition_count", 0),
+        "active_consumers": kafka_data.get("consumer_count", 0),
+        "throughput_bytes_per_sec": 0.0,
+        "analytics": {"members": kafka_data.get("consumer_count", 0), "lag": kafka_data.get("total_lag", 0)},
+        "pubsub": {"enabled": False, "members": 0, "lag": 0, "consumed": 0},
+    }
+
+    # Try to fetch /kafka-state from the app for richer analytics+pubsub data
+    if app_port is not None or app_host != "localhost":
+        target_host = app_host
+        target_port = app_port or 8080
+    else:
+        try:
+            app_port = await backend.get_container_port(session_id, "app", 8080)
+            target_host = "localhost"
+            target_port = app_port
+        except Exception:
+            app_port = None
+            target_port = None
+
+    if target_port is not None:
+        try:
+            host_part = f"[{target_host}]" if ":" in target_host else target_host
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                resp = await client.get(f"http://{host_part}:{target_port}/kafka-state")
+                if resp.status_code == 200:
+                    state_data = resp.json()
+                    # Merge member assignments from kafka-state into partition entries
+                    member_by_partition = {
+                        p["partition"]: p.get("member", "-")
+                        for p in state_data.get("partitions", [])
+                    }
+                    for p in kafka_detail["consumer_lag"]["partitions"]:
+                        pn = p.get("partition")
+                        if pn is not None:
+                            p["member"] = member_by_partition.get(pn, p.get("consumer", "-"))
+                    # Override analytics/pubsub with live data from the app
+                    kafka_detail["analytics"] = state_data.get("analytics", kafka_detail["analytics"])
+                    kafka_detail["pubsub"] = state_data.get("pubsub", kafka_detail["pubsub"])
+                    kafka_detail["active_consumers"] = (
+                        state_data.get("analytics", {}).get("members", 0)
+                        or kafka_data.get("consumer_count", 0)
+                    )
+        except Exception as exc:
+            logger.debug("Could not fetch /kafka-state for session %s: %s", session_id[:8], exc)
+
+    # Compute throughput from produce + consume rates (messages/sec * estimated bytes/msg)
+    produce_rate = base_metrics.get("produce_rate", 0) or 0
+    consume_rate = base_metrics.get("consume_rate", 0) or 0
+    kafka_detail["throughput_bytes_per_sec"] = round((produce_rate + consume_rate) * _AVG_EVENT_BYTES, 1)
+
+    # ── Merge into base metrics ──
+    enriched = dict(base_metrics)
+    enriched["kafka"] = kafka_detail
+
+    # Also ensure flat kafka fields are populated from internals if the app-level
+    # metrics were unavailable (e.g. app metrics endpoint returned before kafka was ready)
+    if enriched.get("kafka_consumer_lag") is None and kafka_data.get("total_lag") is not None:
+        enriched["kafka_consumer_lag"] = kafka_data["total_lag"]
+    if enriched.get("kafka_consumer_count") is None and kafka_data.get("consumer_count") is not None:
+        enriched["kafka_consumer_count"] = kafka_data["consumer_count"]
+
+    return enriched
 
 
 async def redis_internals(backend, session_id: str) -> dict:

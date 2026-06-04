@@ -1,0 +1,6 @@
+\set PROMPT1 'fanout> '
+\set PROMPT2 'fanout> '
+\set HISTFILE ~/.psql_history
+\encoding utf8
+\set ON_ERROR_ROLLBACK interactive
+-- \pset null 'NULL'  (disabled: prints "Null display is NULL" banner noise on connect)

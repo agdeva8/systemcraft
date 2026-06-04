@@ -129,6 +129,23 @@ export const SCENARIO_META_FALLBACK = {
   subline: 'Diagnose and resolve the root cause to restore system health.',
 }
 
+/* ── Per-scenario diagnostic answer chips shown in Socratic Tutor panel.
+   Derived from concept_catalog.json concepts per scenario. ─────────── */
+export const SCENARIO_CHIPS = {
+  url_shortener: ['TTLs aligned', 'Cold cache stampede', 'Lock contention', 'Pool exhaustion'],
+  stream_proc:   ['Partition imbalance', 'Offset not committed', 'Consumer rebalance', 'Backpressure'],
+  write_scaling: ['Queue backlog', 'Write contention', 'Compaction spike', 'Load shedding'],
+  fan_out:       ['Write amplification', 'Stale reads', 'Fan-out mismatch', 'Hot partition'],
+  rate_limiting: ['Token starvation', 'Window boundary burst', 'Race condition', 'Distributed drift'],
+  blob_store:    ['Pre-signed expiry', 'Part upload failure', 'Origin overwhelmed', 'Cache miss'],
+  search:        ['Search not returning', 'Stale results', 'Relevance off', 'Shard skew'],
+  consistency:   ['Double charge', 'Partial commit', 'Lock timeout', 'Compensation missing'],
+}
+
+export function getAnswerChips(scenario) {
+  return SCENARIO_CHIPS[scenario] || SCENARIO_CHIPS.url_shortener
+}
+
 export function getAddableServices(scenario, currentState) {
   const cfg = SCENARIO_SERVICES[scenario]
   if (!cfg) return []

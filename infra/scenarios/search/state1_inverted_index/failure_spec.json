@@ -1,0 +1,33 @@
+{
+  "state": "state1_inverted_index",
+  "description": "Elasticsearch added with 1s refresh interval. ES inverted index enables fast full-text search via multi_match with BM25 relevance scoring. Postgres only used for job creation and direct lookups. Indexed at startup — all 5000 jobs searchable.",
+  "single_container": true,
+  "components": {
+    "running": ["elasticsearch", "postgres", "app"],
+    "addable": [],
+    "required_to_advance": []
+  },
+  "machine_config": {
+    "app": {
+      "image": "sc/search-state1_inverted_index:latest",
+      "memory_mb": 3072,
+      "nano_cpus": 2500000000,
+      "environment": {
+        "SEARCH_MODE": "elasticsearch",
+        "DATABASE_URL": "postgresql://postgres@localhost:5432/analytics",
+        "DB_POOL_SIZE": "20",
+        "PG_MAX_CONNECTIONS": "100",
+        "ES_REFRESH_INTERVAL": "1s",
+        "ELASTICSEARCH_URL": "http://localhost:9200"
+      }
+    }
+  },
+  "failure_thresholds": {
+    "latency_p99_ms_lt": 50,
+    "error_rate_pct_eq": 0,
+    "es_searches_total_gt": 0,
+    "postgres_searches_total_eq": 0,
+    "search_count_gt": 100
+  },
+  "note": "Elasticsearch inverted index maps terms to document IDs. multi_match across title^3, description^2, company, location with BM25 scoring delivers relevance-ranked results in <50ms. No more Postgres ILIKE full scans. The key learning: inverted indices decouple search performance from data volume."
+}

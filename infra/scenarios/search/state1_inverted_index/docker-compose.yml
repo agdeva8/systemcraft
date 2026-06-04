@@ -1,0 +1,35 @@
+version: "3.9"
+
+# ── State 1: Elasticsearch Inverted Index ──────────────────────────────────
+# Elasticsearch added with 1s refresh interval. All 5000 jobs indexed at startup.
+# Full-text search via ES multi_match with BM25 relevance scoring.
+# Postgres used only for job creation and direct lookups.
+# Fast sub-50ms queries, no more Postgres ILIKE full scans.
+#
+# Boot: docker compose -p sc-test -f infra/scenarios/search/state1_inverted_index/docker-compose.yml up -d
+# Test: curl "http://localhost:8080/search?q=engineer"
+#       k6 run infra/scenarios/search/state1_inverted_index/k6_script.js
+# Tear: docker compose -p sc-test -f infra/scenarios/search/state1_inverted_index/docker-compose.yml down -v
+
+services:
+  session:
+    image: sc/search-state1_inverted_index:latest
+    container_name: sc-test-session
+    ports:
+      - "8080:8080"
+      - "5432"
+      - "9200"
+      - "9300"
+      - "8765"
+    deploy:
+      resources:
+        limits:
+          cpus: "2.5"
+          memory: 3072M
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 60s

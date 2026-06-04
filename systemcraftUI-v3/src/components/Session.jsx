@@ -12,6 +12,7 @@ import CodePanel from '../panels/CodePanel'
 import LoadConsolePanel from '../panels/LoadConsolePanel'
 import AiPanel from '../panels/AiPanel'
 import FloatingWrapper from './FloatingWrapper'
+import ErrorBoundary from './ErrorBoundary'
 import { metricsEventSource, bootEventSource, getSessionInfo, applyState, setTraffic as apiSetTraffic, addComponent as apiAddComponent, removeComponent as apiRemoveComponent, fetchManifest } from '../lib/api'
 import { SCENARIO_META, SCENARIO_META_FALLBACK, SCENARIO_SERVICES } from '../lib/scenarioConfig'
 import { useSessionLifecycle } from '../hooks/useSessionLifecycle'
@@ -21,26 +22,26 @@ export const SessionCtx = createContext({})
 
 /* ── Panel components registered with dockview ─────────────────── */
 function DvTerminal() {
-  return <div className="h-full overflow-hidden"><TerminalPanel /></div>
+  return <div className="h-full overflow-hidden"><ErrorBoundary name="Terminal"><TerminalPanel /></ErrorBoundary></div>
 }
 function DvDiagram() {
   const { traffic } = useContext(SessionCtx)
-  return <div className="h-full overflow-hidden"><DiagramPanel traffic={traffic} /></div>
+  return <div className="h-full overflow-hidden"><ErrorBoundary name="Diagram"><DiagramPanel traffic={traffic} /></ErrorBoundary></div>
 }
 function DvTutor() {
   const { target, advanced, onAdvance, onFinish } = useContext(SessionCtx)
   return (
     <div className="h-full overflow-hidden">
-      <TutorPanel target={target} advanced={advanced} onAdvance={onAdvance} onFinish={onFinish} />
+      <ErrorBoundary name="Tutor"><TutorPanel target={target} advanced={advanced} onAdvance={onAdvance} onFinish={onFinish} /></ErrorBoundary>
     </div>
   )
 }
 function DvCode() {
   const { onApply, onContextChange, onAiOpen } = useContext(SessionCtx)
-  return <div className="h-full overflow-hidden"><CodePanel onApply={onApply} onContextChange={onContextChange} onAiOpen={onAiOpen} /></div>
+  return <div className="h-full overflow-hidden"><ErrorBoundary name="Code"><CodePanel onApply={onApply} onContextChange={onContextChange} onAiOpen={onAiOpen} /></ErrorBoundary></div>
 }
 function DvLoad() {
-  return <div className="h-full overflow-hidden"><LoadConsolePanel /></div>
+  return <div className="h-full overflow-hidden"><ErrorBoundary name="Load"><LoadConsolePanel /></ErrorBoundary></div>
 }
 const DV_COMPONENTS = {
   terminal: DvTerminal,
@@ -113,21 +114,21 @@ function CustomTab({ api }) {
 }
 
 /* ── Panel content renderers for floating mode ─────────────────── */
-function FloatingTerminal() { return <TerminalPanel /> }
+function FloatingTerminal() { return <ErrorBoundary name="Terminal"><TerminalPanel /></ErrorBoundary> }
 function FloatingDiagram() {
   const { traffic } = useContext(SessionCtx)
-  return <DiagramPanel traffic={traffic} />
+  return <ErrorBoundary name="Diagram"><DiagramPanel traffic={traffic} /></ErrorBoundary>
 }
 function FloatingTutor() {
   const { target, advanced, onAdvance, onFinish } = useContext(SessionCtx)
-  return <TutorPanel target={target} advanced={advanced} onAdvance={onAdvance} onFinish={onFinish} />
+  return <ErrorBoundary name="Tutor"><TutorPanel target={target} advanced={advanced} onAdvance={onAdvance} onFinish={onFinish} /></ErrorBoundary>
 }
 function FloatingCode() {
   const { onApply, onContextChange, onAiOpen } = useContext(SessionCtx)
-  return <CodePanel onApply={onApply} onContextChange={onContextChange} onAiOpen={onAiOpen} />
+  return <ErrorBoundary name="Code"><CodePanel onApply={onApply} onContextChange={onContextChange} onAiOpen={onAiOpen} /></ErrorBoundary>
 }
 function FloatingLoad() {
-  return <LoadConsolePanel />
+  return <ErrorBoundary name="Load"><LoadConsolePanel /></ErrorBoundary>
 }
 const FLOATING_RENDERERS = {
   terminal: FloatingTerminal,
@@ -331,6 +332,7 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
   const [aiOpen, setAiOpen]           = useState(false)
   const [aiFloating, setAiFloating]   = useState(false)
   const [codeContext, setCodeContext]  = useState(null)
+  const [terminalContext, setTerminalContext] = useState(null)
   const [metrics, setMetrics]         = useState(null)
   const [localBootProgress, setLocalBootProgress] = useState(null)
   const [currentState, setCurrentState] = useState(view?.state || 'state0_baseline')
@@ -370,8 +372,9 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
   const OBJECTIVE = scenarioMeta.objective
   const { isConnected } = useSessionLifecycle(sessionId)
 
-  // Persist scenario for downstream use (e.g. Scorecard)
+  // Persist scenario + sessionId for downstream use (e.g. Scorecard)
   useEffect(() => { sessionStorage.setItem('scenario', scenario) }, [scenario])
+  useEffect(() => { if (sessionId) sessionStorage.setItem('lastSessionId', sessionId) }, [sessionId])
 
   // Clear the transient "starting…" state once k6 actually reports running (or safety timeout).
   // Also clear if trafficRunning gets reset externally (e.g. stopTraffic by component add/remove).
@@ -641,7 +644,17 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
     })
   }, [])
 
-  const ctxValue = {
+  // Stable callback references — prevents useMemo recomputation and consumer re-renders
+  const onClearLastComponentAdded = useCallback(() => setLastComponentAdded(null), [])
+  const onAdvance = useCallback(() => setAdvanced(true), [])
+  const onApply = useCallback(() => { stopTraffic(); setAdvanced(true) }, [stopTraffic])
+  const onAiOpen = useCallback(() => setAiOpen(true), [])
+
+  // Context value memoized EXCLUDING `metrics` from deps so that consumers reading
+  // only stable properties (scenario, currentState, sessionId, etc.) do NOT re-render
+  // on every 2-second SSE metrics tick. The live metrics bar in this component reads
+  // `metrics` from the state variable directly, not from context.
+  const ctxValue = useMemo(() => ({
     traffic,
     trafficRunning,
     trafficStarting,
@@ -661,17 +674,49 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
     addableComponents,
     runningComponents,
     lastComponentAdded,
-    onClearLastComponentAdded: () => setLastComponentAdded(null),
+    onClearLastComponentAdded,
     onTransitionState,
     onAddComponent,
     onRemoveComponent,
-    onAdvance: () => setAdvanced(true),
+    onAdvance,
     onFinish,
-    onApply: () => { stopTraffic(); setAdvanced(true) },
+    onApply,
     onContextChange: setCodeContext,
-    onAiOpen: () => setAiOpen(true),
+    onTerminalContextChange: setTerminalContext,
+    onAiOpen,
     onPopout,
-  }
+  }), [
+    traffic,
+    trafficRunning,
+    trafficStarting,
+    stopTraffic,
+    advanced,
+    target,
+    sessionId,
+    sessionReady,
+    terminalsReady,
+    bootComplete,
+    appReady,
+    scenario,
+    currentState,
+    transitioning,
+    manifest,
+    addableComponents,
+    runningComponents,
+    lastComponentAdded,
+    onClearLastComponentAdded,
+    onTransitionState,
+    onAddComponent,
+    onRemoveComponent,
+    onAdvance,
+    onFinish,
+    onApply,
+    onAiOpen,
+    onPopout,
+    // NOTE: `metrics` intentionally excluded — it changes every 2s on SSE tick.
+    // Including it would create a new ctxValue object reference on every tick,
+    // causing ALL context consumers to re-render regardless of which properties they read.
+  ])
 
   // Slider fill percent for gradient styling
   const sliderMin = 100
@@ -945,6 +990,7 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
             const fmtPct = (v) => v != null ? `${(v * 100).toFixed(1)}%` : '—'
             const fmtMs = (v) => v != null ? `${Math.round(v)}ms` : '—'
             const fmtPctRaw = (v) => v != null ? `${v.toFixed(1)}%` : '—'
+            const isStreamProc = scenario === 'stream_proc'
 
             const cells = []
 
@@ -968,11 +1014,17 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
               const color = pct == null ? C.ink4 : pct >= 0.9 ? C.crit : pct >= 0.6 ? C.warn : C.ok
               cells.push({ label: 'db', value: used != null ? `${used}/${size}` : '—', color })
             }
-            // cache hit
-            {
+            // cache hit (only for non-stream_proc scenarios)
+            if (!isStreamProc) {
               const v = metrics.redis_hit_ratio
               const color = v == null ? C.ink4 : v >= 0.85 ? C.ok : v >= 0.5 ? C.warn : C.crit
               cells.push({ label: 'cache', value: fmtPct(v), color })
+            }
+            // consumer lag (for stream_proc only)
+            if (isStreamProc) {
+              const v = metrics.kafka_consumer_lag
+              const color = v == null ? C.ink4 : v > 5000 ? C.crit : v > 500 ? C.warn : C.ok
+              cells.push({ label: 'lag', value: v != null ? v.toLocaleString() : '—', color })
             }
             // db cpu
             {
@@ -1024,14 +1076,16 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
         {/* ── Dockview workspace + docked AI sidebar ──────────── */}
         <div className="flex-1 min-h-0 flex overflow-hidden">
           <div className="flex-1 min-w-0 relative">
-            <DockviewReact
-              components={DV_COMPONENTS}
-              tabComponents={DV_TAB_COMPONENTS}
-              rightHeaderActionsComponent={PanelHeaderActions}
-              onReady={onReady}
-              theme={themeAbyss}
-              style={{ height: '100%', width: '100%' }}
-            />
+            <ErrorBoundary name="Workspace">
+              <DockviewReact
+                components={DV_COMPONENTS}
+                tabComponents={DV_TAB_COMPONENTS}
+                rightHeaderActionsComponent={PanelHeaderActions}
+                onReady={onReady}
+                theme={themeAbyss}
+                style={{ height: '100%', width: '100%' }}
+              />
+            </ErrorBoundary>
           </div>
 
           {/* AI panel — docked sidebar (default) */}
@@ -1039,6 +1093,7 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
             <AiPanel
               sessionId={sessionId}
               codeContext={codeContext}
+              terminalContext={terminalContext}
               onClose={() => setAiOpen(false)}
               floating={false}
               onToggleFloat={() => setAiFloating(true)}
@@ -1051,6 +1106,7 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
           <AiPanel
             sessionId={sessionId}
             codeContext={codeContext}
+            terminalContext={terminalContext}
             onClose={() => { setAiOpen(false); setAiFloating(false) }}
             floating
             onToggleFloat={() => setAiFloating(false)}

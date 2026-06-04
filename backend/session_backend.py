@@ -264,6 +264,22 @@ class SessionBackend(Protocol):
         """
         ...
 
+    async def set_k6_vus(
+        self,
+        session_id: str,
+        rps: int,
+        script_b64: str,
+        env_overrides: Optional[dict[str, str]] = None,
+    ) -> None:
+        """Configure or stop k6 load generation for a session.
+
+        rps=0 stops traffic. Backends that manage k6 externally (e.g. Fly via
+        a shared k6 orchestrator) implement this. Backends that rely on the
+        caller to run k6 (e.g. Docker via subprocess) should raise
+        NotImplementedError so the caller can fall back.
+        """
+        ...
+
     async def get_component_ip(
         self,
         session_id: str,

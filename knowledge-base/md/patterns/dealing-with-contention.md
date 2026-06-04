@@ -466,6 +466,216 @@ You should stay within a single database as long as possible because both pessim
 
 Good system designers keep their data together as long as possible and pick the right coordination pattern for their consistency requirements. The simplest solution that works is almost always the right one.
 
+## SystemCraft: Two-Phase Commit (2PC)
+
+Two-phase commit is a distributed consensus protocol that ensures atomicity across multiple independent databases. It is the classic solution when a transaction must span databases that cannot be collocated.
+
+### Protocol Phases
+
+**Phase 1 (Prepare)**: The coordinator asks every participant "can you commit this transaction?" Each participant performs all the work (acquires locks, writes to its log) and replies "yes" (prepared) or "no" (abort). Once a participant says "yes," it is bound to its decision -- it cannot unilaterally abort.
+
+**Phase 2 (Commit/Abort)**: If all participants said "yes," the coordinator tells everyone to commit. If any said "no," the coordinator tells everyone to abort. The coordinator must durably log its decision before sending phase 2 messages.
+
+### The Blocking Problem
+
+2PC's critical weakness: if the coordinator crashes after participants have prepared but before sending the commit/abort decision, participants are **blocked**. They have locks held and cannot release them until the coordinator recovers and resolves the transaction. This is why 2PC preserves consistency at the cost of availability.
+
+### SystemCraft Demo
+
+In the **Bank Transfer / Consistency scenario (state0_baseline)**, a transfer between two accounts spans two Postgres databases (simulating cross-bank or cross-shard transfers):
+
+```
+Transfer $100 from Alice (DB-A) to Bob (DB-B):
+  Phase 1:
+    DB-A: PREPARE (hold $100, verify balance >= $100)
+    DB-B: PREPARE (verify Bob's account exists)
+  Phase 2:
+    If both prepared → COMMIT both
+    If any failed → ABORT both
+```
+
+The failure mode: when the coordinator goes down between phase 1 and phase 2, both databases are stuck with locks held on Alice and Bob's rows. No other transaction can access those accounts until the coordinator recovers.
+
+### Expected Failure Signals
+
+| Signal | Expected Value | What It Means |
+|--------|---------------|---------------|
+| `pending_prepared_txns` | 0 in normal state | No stuck 2PC transactions |
+| `latency_p99_ms` | higher than single-DB txns | 2PC adds round trips |
+| `txn_success_rate_pct` | 100% (no coordinator crash) | All participants prepared |
+| `txn_abort_rate_pct` | 0% steady state | No prepare failures |
+
+### Diagnostic Commands
+
+```bash
+# Check for stuck prepared transactions in Postgres
+psql -c "SELECT gid, prepared FROM pg_prepared_xacts;"
+
+# Check for long-running locks
+psql -c "SELECT pid, relation::regclass, mode, granted
+FROM pg_locks WHERE NOT granted;"
+
+# Simulate coordinator crash between phase 1 and 2
+# Observe prepared transactions stuck in pg_prepared_xacts
+```
+
+### Fix Path
+
+1. **Add coordinator high availability**: run coordinator with a hot standby and persistent transaction log
+2. **Switch to saga pattern**: eliminate the blocking problem by breaking the transaction into independent steps with compensations
+3. **Collocate data**: if possible, keep all accounts for a single transaction on the same database shard to avoid 2PC entirely
+
+## SystemCraft: Saga Pattern
+
+The saga pattern breaks a distributed transaction into a sequence of independent local transactions, each with a compensating action that undoes it if a later step fails. Unlike 2PC, sagas do not hold distributed locks across network calls.
+
+### How a Saga Works
+
+For a bank transfer of $100 from Alice (DB-A) to Bob (DB-B):
+
+```
+Step 1: Debit $100 from Alice (DB-A)
+  Commit locally
+  If fails → saga aborts (no compensation needed, nothing else happened)
+
+Step 2: Credit $100 to Bob (DB-B)
+  Commit locally
+  If fails → compensate: Credit $100 back to Alice (undo Step 1)
+
+Step 3: Send confirmation notification
+  If fails → compensate: Debit $100 from Bob, Credit $100 to Alice
+```
+
+Each step commits immediately. No open transactions waiting on network calls. The cost: during saga execution, the system is temporarily inconsistent. After Step 1 but before Step 2, Alice's $100 has been debited but Bob hasn't received it. The total money in the system appears to decrease temporarily.
+
+### The Orchestrator
+
+Sagas need a durable orchestrator (workflow engine) that:
+1. Tracks which steps have completed
+2. Persists saga state so it can resume after a crash
+3. Executes compensations in reverse order on failure
+
+If the orchestrator crashes after Step 1, it must resume from its durable log and complete Step 2 or compensate Step 1.
+
+### SystemCraft Demo
+
+In the **Bank Transfer / Consistency scenario (state1_saga)**, a transfer between accounts uses the saga pattern instead of 2PC. When a transfer request arrives:
+
+1. `POST /transfer` writes a saga record (status=PENDING, step=1) and debits Alice's account
+2. Worker picks up the saga, credits Bob's account, updates saga status=COMPLETED
+3. If Bob's account doesn't exist (step 2 fails), the worker executes the compensation: credits Alice's account and marks the saga as COMPENSATED
+
+The student can observe the temporary inconsistency window by checking balances immediately after a transfer request. Alice's balance shows the deduction before Bob's balance shows the credit.
+
+### Expected Failure Signals
+
+| Signal | Expected Value | What It Means |
+|--------|---------------|---------------|
+| `saga_pending_count` | 0-2 | Active sagas in flight |
+| `saga_compensated_count` | 0 (normal) | Failed sagas that were rolled back |
+| `transfer_latency_p99_ms` | < 100ms | No blocking between steps |
+| `inconsistency_window_ms` | < 500ms typically | Time between debit and credit |
+
+### Diagnostic Commands
+
+```bash
+# Check saga state in Postgres
+psql -c "SELECT saga_id, status, step, created_at, updated_at FROM sagas;"
+
+# Check for compensated (rolled back) sagas
+psql -c "SELECT * FROM sagas WHERE status = 'COMPENSATED';"
+
+# Check account balances (look for temporary inconsistency)
+psql -c "SELECT account_id, balance FROM accounts WHERE account_id IN ('alice', 'bob');"
+
+# Check saga orchestrator log for compensation traces
+docker exec <container> grep "compensate\|COMPENSATED" /var/log/app/saga.log
+```
+
+### Fix Path
+
+1. **Add idempotency**: compensate should be idempotent (compensating twice = same result)
+2. **Add retry with backoff**: transient failures in a step should retry before compensating
+3. **Add observability**: metrics for saga duration, compensation rate, and pending sagas
+
+## SystemCraft: Idempotency Keys
+
+An idempotency key is a unique identifier sent by the client with each request. The server uses it to deduplicate retried requests, ensuring that processing the same request multiple times produces the same result as processing it once.
+
+### Why Idempotency Keys Are Critical
+
+Network retries are inevitable. A client sends a transfer request, the server processes it, but the response is lost due to a network timeout. The client retries. Without idempotency, the transfer executes twice. For a payment system, this means double-charging.
+
+With an idempotency key:
+1. Client generates UUID, includes it in `Idempotency-Key` header
+2. Server checks: "have I seen key `abc-123` before?"
+3. If no: process the request, store the key + result, return result
+4. If yes: return the stored result without re-processing
+
+### Key Design Principles
+
+- **Keys must be globally unique**: UUIDs or ULIDs are standard
+- **Keys must persist**: stored in the same transaction as the operation result
+- **Results must be idempotent**: the stored result must be safe to return multiple times
+- **TTL required**: don't store keys forever; 24h is typical for payment systems
+
+### SystemCraft Demo
+
+In the **Bank Transfer / Consistency scenario (state2_idempotency)**, retry safety is enforced through idempotency keys. When a client sends a transfer request with `Idempotency-Key: txn-abc123`:
+
+```sql
+-- In a single transaction:
+BEGIN;
+-- Check if we've seen this key
+SELECT status, result FROM idempotency_keys WHERE key = 'txn-abc123';
+-- If NOT found: process the transfer, then
+INSERT INTO idempotency_keys (key, status, result, created_at)
+VALUES ('txn-abc123', 'PROCESSED', '{"transfer_id": 42}', NOW());
+-- If found: return stored result, skip processing
+COMMIT;
+```
+
+The student can test this by:
+1. Sending a transfer that will succeed
+2. Killing the response before it reaches the client
+3. Retrying with the same idempotency key
+4. Observing that only one transfer occurred despite two requests
+
+### Expected Failure Signals
+
+| Signal | Expected Value | What It Means |
+|--------|---------------|---------------|
+| `idempotency_cache_hit_rate` | > 0 under retry conditions | Keys are being deduplicated |
+| `duplicate_txn_count` | 0 | Idempotency preventing double-execution |
+| `transfer_success_rate` | 100% | Retries succeeding via cache |
+| `idempotency_keys_count` | grows with unique requests | Keys being stored correctly |
+
+### Diagnostic Commands
+
+```bash
+# Check idempotency keys table
+psql -c "SELECT key, status, created_at FROM idempotency_keys ORDER BY created_at DESC LIMIT 10;"
+
+# Simulate a retry: send same request twice with same Idempotency-Key
+curl -X POST http://localhost:8000/transfer \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: test-key-001" \
+  -d '{"from": "alice", "to": "bob", "amount": 10.00}'
+
+# Second call with same key should return stored result, not double-transfer
+
+# Verify only one transfer occurred
+psql -c "SELECT * FROM transfers WHERE idempotency_key = 'test-key-001';"
+# Should return exactly 1 row
+```
+
+### Fix Path
+
+If idempotency is failing (duplicate transfers):
+1. **Ensure atomicity**: the check-and-insert must be in the same transaction
+2. **Use UNIQUE constraint**: `INSERT ... ON CONFLICT (key) DO NOTHING` as a database-level safety net
+3. **Return original response**: the stored result must include the full response body and status code, not just a "success" flag
+
 ###### Test Your Knowledge
 
 Take a quick 15 question quiz to test what you've learned.

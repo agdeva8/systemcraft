@@ -1,0 +1,47 @@
+FROM python:3.11-slim-bookworm AS base
+
+# Install all runtimes: postgres 15, supervisord, nginx, build tools
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+    zsh \
+    vim nano less tree jq wget git lsof net-tools dnsutils iputils-ping htop \
+    postgresql-15 postgresql-client-15 \
+    supervisor \
+    nginx \
+    libpq-dev \
+    curl procps ca-certificates \
+    python3-pip \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /var/log/supervisor /etc/supervisor/conf.d \
+    && mkdir -p /var/log/nginx \
+    && rm -rf /var/lib/postgresql/15/main \
+    && chsh -s /usr/bin/zsh root
+
+# Install LocalStack (all-in-one AWS emulator, no Docker dependency)
+RUN pip install --no-cache-dir localstack==3.7.0 awscli-local[ver1]==0.22.0
+
+# Python deps (shared across all states)
+COPY infra/scenarios/blob_store/app/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt \
+    && pip install --no-cache-dir websockets
+
+# App source
+COPY infra/scenarios/blob_store/app /app
+WORKDIR /app
+
+# Expose ports: 8080 (app), 5432 (postgres), 4566 (localstack S3), 80 (nginx/cdn), 8765 (term_service)
+EXPOSE 8080 5432 4566 80 8765
+
+# Copy supervisord config
+COPY infra/images/blob_store/supervisord.conf /etc/supervisor/supervisord.conf
+
+# Copy in-container PTY bridge (reuse shared term_service)
+COPY infra/images/shared/term_service.py /term_service.py
+
+# Copy init script and config files
+COPY infra/images/blob_store/init.sh /init.sh
+COPY infra/images/blob_store/preinit-postgres.sh /preinit-postgres.sh
+COPY infra/images/blob_store/.zshrc /root/.zshrc
+COPY infra/images/blob_store/.psqlrc /root/.psqlrc
+RUN chmod +x /init.sh /preinit-postgres.sh
+
+ENTRYPOINT ["/init.sh"]

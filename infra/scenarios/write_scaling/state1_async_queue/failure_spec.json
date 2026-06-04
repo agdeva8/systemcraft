@@ -1,0 +1,37 @@
+{
+  "state": "state1_async_queue",
+  "description": "Redis async queue added — writes push to Redis list immediately (p99 < 50ms), background worker batch-writes to Postgres. DB pool shrunk to 5 — sufficient since writes are batched.",
+  "single_container": true,
+  "components": {
+    "running": ["postgres", "redis", "app"],
+    "addable": [],
+    "required_to_advance": []
+  },
+  "machine_config": {
+    "app": {
+      "image": "sc/write_scaling-state1_async_queue:latest",
+      "memory_mb": 1024,
+      "nano_cpus": 1000000000,
+      "environment": {
+        "WRITE_MODE": "async",
+        "DATABASE_URL": "postgresql://postgres@localhost:5432/pastebin",
+        "REDIS_URL": "redis://localhost:6379",
+        "DB_POOL_SIZE": "5",
+        "DB_MIN_POOL_SIZE": "2",
+        "PG_MAX_CONNECTIONS": "20",
+        "PG_SHARED_BUFFERS": "32MB",
+        "QUEUE_BATCH_SIZE": "20",
+        "QUEUE_POLL_INTERVAL_MS": "50",
+        "REDIS_MAXMEMORY": "64mb",
+        "LOG_SAMPLE_RATE": "1"
+      }
+    }
+  },
+  "failure_thresholds": {
+    "latency_p99_ms_lt": 50,
+    "error_rate_pct_eq": 0,
+    "queue_depth_lt": 500,
+    "db_cpu_pct_lt": 30
+  },
+  "note": "Writes return immediately via Redis queue. Worker drains in batches. p99 stays low because the synchronous DB connection contention is eliminated. Queue depth stays bounded in steady state."
+}

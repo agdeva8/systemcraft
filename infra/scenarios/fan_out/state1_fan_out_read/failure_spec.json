@@ -1,0 +1,35 @@
+{
+  "state": "state1_fan_out_read",
+  "description": "Fan-out on read — fast writes but slow reads under load. No pre-computation at write time. At read time, system joins follows→posts to build feed. FEED_READ_DELAY_MS=30 adds 30ms per read. Users following many people experience high read latency. DB pool contention shifts from writes to reads.",
+  "single_container": true,
+  "components": {
+    "running": ["postgres", "app"],
+    "addable": ["redis"],
+    "required_to_advance": ["redis"]
+  },
+  "machine_config": {
+    "app": {
+      "image": "sc/fan_out-state1_fan_out_read:latest",
+      "memory_mb": 2048,
+      "nano_cpus": 1500000000,
+      "environment": {
+        "FANOUT_MODE": "read",
+        "ENABLE_REDIS": "false",
+        "DATABASE_URL": "postgresql://postgres:postgres@localhost:5432/fanout",
+        "DB_POOL_SIZE": "15",
+        "DB_MIN_POOL_SIZE": "5",
+        "PG_MAX_CONNECTIONS": "40",
+        "FANOUT_HOLD_DELAY_MS": "0",
+        "FEED_READ_DELAY_MS": "30"
+      }
+    }
+  },
+  "failure_thresholds": {
+    "latency_p99_ms_gt": 300,
+    "feed_read_latency_avg_ms_gt": 150,
+    "error_rate_pct_gt": 0.5,
+    "db_connections_waiting_gt": 0
+  },
+  "fix_action": "Switch to fan-out on write (back to state0) or add Redis caching for pre-computed feeds (advance to state2 hybrid). The fundamental insight: fan-out-on-read eliminates write amplification but makes reads expensive, especially for users following many people.",
+  "note": "Regular users (4-1003) all follow celebrity user 1 (~1000 follows each). A feed read for one of these users joins follows(posts) which scans 1000 followed users' posts. With FEED_READ_DELAY_MS=30 per read and pool=15, concurrent feed reads (> 50/s) exhaust the pool. Posts are fast (no amplification), but reads become the bottleneck."
+}

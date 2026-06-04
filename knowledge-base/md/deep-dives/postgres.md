@@ -643,6 +643,59 @@ When discussing PostgreSQL in interviews, focus on analyzing concrete requiremen
 
 PostgreSQL's rich feature set often eliminates the need for additional systems in your architecture. Its full-text search capabilities might replace Elasticsearch, JSONB support could eliminate the need for MongoDB, and PostGIS handles geospatial needs that might otherwise require specialized databases. Built-in replication often provides sufficient scaling capabilities for many use cases. However, it's equally important to recognize when PostgreSQL might not be the best fit, such as cases requiring extreme write scaling or global distribution, where databases like Cassandra or CockroachDB might be more appropriate.
 
+## SystemCraft: Connection Pool Exhaustion
+
+Connection pool exhaustion is one of the most common database failure modes in production systems -- and one of the easiest to diagnose once you know the signals. It happens when the application's database connection pool saturates, queueing or rejecting new requests even though the database server itself still has CPU and I/O headroom.
+
+### How It Happens
+
+PostgreSQL spawns a separate OS process for each connection. When `max_connections` is reached, new connection attempts queue or fail. Even before hitting the hard limit, having too many active connections causes context-switching overhead that degrades throughput.
+
+The key insight: **the bottleneck is connections, not CPU**. You can verify this by checking `pg_stat_activity` -- you will see 90+ active connections but database CPU below 90%. The database has compute to spare; it simply cannot accept more work because every connection slot is occupied.
+
+### SystemCraft Demo
+
+In the **URL Shortener scenario (state0_baseline)**, the app server writes every shortened URL synchronously to Postgres with a connection pool of 95 against a database configured with `max_connections = 100`. Each request holds a connection for the duration of the write (including index updates on the `short_code` column).
+
+At ~2000 requests per second, all 95 pool connections are busy. New requests wait in the pool's internal queue. Application p99 latency climbs past 500ms. Error rates exceed 2% as pool timeouts fire. Meanwhile, Postgres CPU sits comfortably below 90% -- confirmation that connections, not compute, are the limiting factor.
+
+### Expected Failure Signals
+
+| Signal | Expected Value | What It Means |
+|--------|---------------|---------------|
+| `db_connections_active` | > 90 | Pool is near or at max |
+| `db_connections_waiting` | > 20 | Requests queueing for connections |
+| `latency_p99_ms` | > 500ms | Waiting dominates response time |
+| `error_rate_pct` | > 2% | Timeouts firing |
+| `db_cpu_pct` | < 90% | CPU is NOT the bottleneck |
+
+### Diagnostic Commands
+
+Connect to the Postgres container terminal and run:
+
+```sql
+-- See how many connections are active, idle, and waiting
+SELECT state, count(*) FROM pg_stat_activity GROUP BY state;
+
+-- Check for blocked queries (waiting for locks or connections)
+SELECT pid, wait_event_type, wait_event, query
+FROM pg_stat_activity WHERE wait_event IS NOT NULL;
+
+-- See total connections vs max
+SELECT count(*) AS current_connections,
+       current_setting('max_connections')::int AS max_connections
+FROM pg_stat_activity;
+```
+
+### Fix Path
+
+The fix for connection pool exhaustion is either:
+1. **Add a connection pooler** (like PgBouncer) to multiplex many application connections onto fewer database connections
+2. **Decouple writes** using an async queue (Redis/Kafka), so the request handler returns immediately and background workers batch-write to the database
+3. **Increase pool + max_connections** as a short-term stopgap, but this only shifts the bottleneck and can cause context-switching degradation
+
+In SystemCraft, advancing to `state1_cache` demonstrates the first production fix: adding Redis as a cache-aside layer, which offloads read traffic from Postgres and frees connections for writes.
+
 ## Appendix: Basic SQL Concepts
 
 Before diving into PostgreSQL-specific features, let's review how SQL databases organize data. These core concepts apply to any SQL database, not just PostgreSQL but are a necessary foundation that we will build on throughout this deep dive.

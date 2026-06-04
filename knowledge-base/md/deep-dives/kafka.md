@@ -319,6 +319,164 @@ Kafka topics have a retention policy that determines how long messages are retai
 
 In your interview, you may be asked to design a system that needs to store messages for a longer period of time. In this case, you can configure the retention policy to keep messages for a longer duration. Just be mindful of the impact on storage costs and performance.
 
+### At-Least-Once Delivery and Idempotent Processing
+
+Kafka guarantees **at-least-once delivery** by default. This means Kafka ensures every message produced is consumed at least once, but under failure conditions a message may be consumed more than once. This is the most common delivery semantic in Kafka and the one you should assume unless you configure otherwise.
+
+#### Why At-Least-Once Happens
+
+The fundamental reason is a gap between two independent actions: processing a message and committing its offset. Consider this sequence:
+
+1. Consumer polls a batch of messages from a partition.
+2. Consumer processes each message (writes to a database, calls an external API, computes an aggregation).
+3. Consumer commits the offset of the last processed message back to Kafka.
+
+If the consumer crashes **after step 2 but before step 3**, the offset commit is lost. When the consumer restarts, it reads from the last committed offset -- which is before the messages it already processed. Those messages are delivered again. Kafka guarantees the message was never lost, but it does not guarantee the consumer only saw it once.
+
+This is not a Kafka bug; it is a deliberate design trade-off. Kafka prioritizes **durability** (no message loss) over exactly-once consumption. The cost of that guarantee is that consumers must be prepared for duplicates.
+
+#### At-Least-Once vs At-Most-Once vs Exactly-Once
+
+There are three delivery guarantees you may encounter in messaging systems:
+
+| Semantic | Behavior | Failure Outcome | Kafka Default? |
+|---|---|---|---|
+| **At-most-once** | Messages may be lost, never duplicated | Message silently dropped | No (requires committing before processing) |
+| **At-least-once** | Messages never lost, may be duplicated | Message replayed from last committed offset | **Yes** |
+| **Exactly-once** | Messages neither lost nor duplicated | Requires idempotent producer + transactional API | No (opt-in via `transactional.id`) |
+
+At-most-once is simpler but loses data -- unacceptable for most production systems. If a consumer commits its offset *before* processing and then crashes, the message is effectively skipped on restart. This is rarely what you want.
+
+Exactly-once is possible in Kafka through a combination of idempotent producers (which deduplicate messages at the broker level using a producer ID + sequence number) and transactional APIs (which atomically write to multiple partitions and commit consumer offsets). However, this adds complexity and latency, and it only guarantees exactly-once *within* Kafka -- external side effects (database writes, API calls) are not covered.
+
+At-least-once is the pragmatic default. You accept that duplicates are possible and design your consumers to handle them safely.
+
+#### Making Processing Idempotent
+
+The standard technique for handling duplicates is **idempotent processing**: processing the same message multiple times produces the same result as processing it once.
+
+Common patterns:
+
+- **Idempotency keys**: Each message carries a unique ID (e.g., `event_id`, `request_id`, a UUID). The consumer checks whether it has already processed that ID before performing the operation. This is the most general and reliable approach.
+- **Upsert instead of insert**: Use `INSERT ... ON CONFLICT DO UPDATE` (Postgres) or `UPSERT` (Cassandra) rather than a plain `INSERT`. If the row already exists, the duplicate write safely overwrites the same data.
+- **Deduplication window**: Maintain a cache (Redis, in-process set) of recently processed message IDs with a TTL. New messages are checked against this cache. This is lighter weight but vulnerable to a consumer restart clearing the set.
+- **Idempotent arithmetic**: For counters, use `SET count = 5` rather than `SET count = count + 1`. The former is idempotent; the latter is not.
+
+Not all operations are naturally idempotent. Sending an email, charging a credit card, or incrementing a counter are **non-idempotent** by nature. For these, idempotency keys stored in a database are essential: check the key, perform the side effect, store the key in the same transaction. If the key already exists, skip the side effect.
+
+#### SystemCraft Example: Analytics Pipeline
+
+Consider the SystemCraft Analytics Pipeline scenario. An `/ingest` endpoint receives click-stream events at high throughput. Each event carries a unique `event_id`.
+
+**State 0 (baseline, no Kafka):** Events are written synchronously to Postgres inside the request handler. A small connection pool of 5 exhausts quickly under concurrency. Latency spikes, connections queue, and requests fail. There is no at-least-once concern here because there is no message queue -- just synchronous writes failing under load.
+
+**State 1 (Kafka added):** The application now produces events to a Kafka topic with 6 partitions and a consumer group of 6 consumers batch-writing to Postgres (200 messages per transaction). Ingest returns immediately once the produce call succeeds -- p99 latency drops below 50 ms.
+
+Now the at-least-once question matters. Each consumer processes a batch: it inserts rows into Postgres, then commits its Kafka offset. If a consumer dies mid-batch, those messages are reprocessed on restart. Without idempotency, the same `event_id` could be counted twice in an aggregation query.
+
+The fix is to use the `event_id` as an idempotency key:
+
+```sql
+INSERT INTO events (event_id, event_type, payload, ingested_at)
+VALUES (:event_id, :event_type, :payload, now())
+ON CONFLICT (event_id) DO NOTHING;
+```
+
+Now duplicates are harmless -- the database constraint rejects the replayed row, and the consumer continues without polluting the data.
+
+When you run the SystemCraft stream_proc scenario, you can observe this directly. In `state1_kafka`, kill the app container while traffic is flowing. The consumer group will detect the dead consumer within `session.timeout.ms`, trigger a rebalance, and reassign partitions to remaining consumers. Any messages the dead consumer processed but did not commit will be replayed when it rejoins the group. The lag metric in the Kafka internals panel will show a temporary spike as the consumer catches up.
+
+### Consumer Lag and Offset Management
+
+Consumer lag is the difference between the latest offset written to a partition (the producer's position) and the latest offset committed by a consumer. It measures how far behind the consumer is from real-time.
+
+```
+Consumer Lag = Latest Offset (end) - Consumer Committed Offset (current)
+```
+
+Lag is the single most important health metric for a Kafka-based system. Low and stable lag means consumers are keeping up. Growing lag means consumers are falling behind production, and data freshness is degrading.
+
+#### How Offsets Work
+
+Every message in a partition has a unique, monotonically increasing **offset** -- essentially its position in the log (0, 1, 2, ...). Consumers track their progress by committing offsets.
+
+There are two offset commit strategies:
+
+**Automatic commit (default):** The Kafka consumer automatically commits the offset of the last message in each poll batch at a configured interval (`auto.commit.interval.ms`, default 5 seconds). This is simple but imprecise. If processing takes longer than the commit interval, the consumer may commit an offset before finishing -- losing data if it crashes before the work completes. Conversely, if the consumer finishes processing but hasn't yet auto-committed when it crashes, duplicates occur.
+
+**Manual commit:** The application explicitly calls `commitOffsets()` (or `commitSync()` / `commitAsync()` in the Java client) after successfully processing a batch. This gives the application full control over when an offset is safe to commit. The trade-off is complexity: you must ensure the commit happens after all side effects (database writes, API calls) are complete, or risk at-least-once duplication.
+
+Manual commit with careful batching is the recommended approach for systems where correctness matters:
+
+```javascript
+// kafkajs manual commit pattern
+await consumer.run({
+  eachBatchAutoResolve: false, // don't auto-resolve
+  eachBatch: async ({ batch, resolveOffset, heartbeat, isRunning }) => {
+    const events = batch.messages.map(m => parseEvent(m));
+
+    // 1. Do the work
+    await db.batchInsert(events);
+
+    // 2. Commit offset only after work succeeds
+    resolveOffset(batch.messages[batch.messages.length - 1].offset);
+  },
+});
+```
+
+#### What Causes Consumer Lag
+
+Lag has several common root causes:
+
+- **Slow processing:** The consumer takes longer to process each message than the time between messages arriving. This is the most common cause. If a producer writes 1000 messages/second and a single consumer can only process 800/second, lag grows by 200 messages every second.
+
+- **Consumer group rebalancing:** When a consumer joins or leaves a group, Kafka pauses consumption on all partitions, redistributes them, and resumes. During the rebalance, no messages are consumed while producers continue writing. This creates a temporary lag spike. Frequent rebalances (caused by flapping consumers, slow health checks, or misconfigured `session.timeout.ms`) compound this effect.
+
+- **Hot partition:** If messages are partitioned by a skewed key, one partition may receive disproportionate traffic while others are idle. The consumer assigned to that partition falls behind even though other consumers are underutilized. Uneven partition assignment means total lag grows even if aggregate throughput is sufficient.
+
+- **Resource saturation:** A consumer running on an undersized machine may run out of CPU, memory, or I/O bandwidth. Network throttling between the consumer and Kafka brokers or between the consumer and its downstream datastore can also bottleneck throughput.
+
+- **Downstream backpressure:** If the consumer writes to a database and that database becomes slow (connection pool exhausted, disk I/O saturated), the consumer's effective processing rate drops even though Kafka consumption itself is fine.
+
+#### Monitoring and Reacting to Lag
+
+Kafka exposes lag per consumer group and per partition through its metrics. Tools like Burrow (LinkedIn), Confluent Control Center, and Prometheus + Kafka Exporter can track lag over time and alert on problems.
+
+Key signals to monitor:
+
+- **Absolute lag:** If lag exceeds a threshold (e.g., 10,000 messages), the consumer is substantially behind.
+- **Rate of change:** Is lag growing linearly? Gradually? Exponentially? A steady climb means processing is slower than production.
+- **Per-partition skew:** Is one partition responsible for most of the lag? That points to a partitioning problem.
+- **Rebalance frequency:** If rebalances are happening more than once every few minutes, something is wrong with consumer health or timeout configuration.
+
+When lag is detected, the remediation depends on the cause:
+
+| Cause | Fix |
+|---|---|
+| Slow processing | Add more consumers (up to partition count), optimize batch size, or reduce processing work per message |
+| Hot partition | Change partitioning key to distribute load more evenly, or use random salting |
+| Resource saturation | Increase consumer instance size (more CPU/memory) |
+| Downstream backpressure | Scale the downstream datastore, add connection pooling, or add a buffer/write queue |
+| Frequent rebalances | Increase `session.timeout.ms` and `max.poll.interval.ms`, or fix consumer health checks |
+
+Note that adding more consumers only helps if you have available partitions. A partition can be consumed by **exactly one consumer** in a group (though it can be independently consumed by multiple groups). If you have 6 partitions, a 7th consumer in the same group will sit idle -- Kafka cannot assign it any partitions. This is why partition count is a scaling upper bound.
+
+#### SystemCraft Example: Analytics Pipeline
+
+Returning to the Analytics Pipeline scenario:
+
+**State 0 (baseline):** No Kafka, no lag. The bottleneck is synchronous Postgres writes exhausting a small connection pool. Metrics show high latency and error rates, but there is no lag to measure because there is no message queue.
+
+**State 1 (Kafka added):** 6 partitions, 6 consumers, each batch-writing 200 messages per transaction. In steady state, lag drains to nearly zero. The Kafka internals panel in SystemCraft shows `consumer_lag < 100` across all partitions.
+
+Now consider what happens at higher traffic or with fewer consumers:
+
+- If traffic climbs to 2000 req/s and each consumer can only handle ~300 messages/s on 6 partitions, total throughput is 1800/s -- lag grows at 200 messages/second.
+- If you reduce the consumer count to 3 (with 6 partitions), each consumer is assigned 2 partitions. Each consumer now handles twice the load. Processing time per consumer doubles if CPU is the bottleneck, and lag rises.
+- If you kill one consumer in a 6-consumer group, Kafka triggers a rebalance. The remaining 5 consumers pause, partitions are reassigned (one consumer gets 2 partitions), and consumption resumes after ~10-20 seconds. During the pause, producers continue writing, creating a transient lag spike that rapidly drains once the rebalance completes.
+
+The SystemCraft stream_proc scenario puts these failure modes in front of you. The Kafka internals panel exposes per-partition lag, consumer group state, and throughput. The exercise is to diagnose growing lag, identify the root cause (partition skew? slow consumer? rebalance storm?), and apply the right fix -- whether that means adjusting partition count, tuning batch sizes, or changing the consumer commit strategy.
+
 ## Summary
 
 Congrats! You made it through. Let's recap quickly.

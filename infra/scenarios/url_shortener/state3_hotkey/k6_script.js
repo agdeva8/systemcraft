@@ -8,7 +8,7 @@ const hotKeyRequests = new Counter('hot_key_requests');
 
 const BASE_URL = __ENV.TARGET_URL || 'http://localhost:8080';
 // Hot key is pre-seeded in Redis by app startup — must match docker-compose HOT_KEY env
-const HOT_KEY = __ENV.HOT_KEY || 'viral001';
+const HOT_KEY = __ENV.HOT_KEY || 'abc123';
 const TARGET_RPS = parseInt(__ENV.K6_RPS || '500');
 const PRE_ALLOC_VUS = Math.max(20, Math.ceil(TARGET_RPS * 0.02));
 const MAX_VUS = Math.max(200, TARGET_RPS);

@@ -1,0 +1,22 @@
+version: "3.9"
+
+services:
+  app:
+    image: sc/rate_limiting-state2_sliding_window:latest
+    container_name: sc_${SESSION_ID:-dev}-state2-sliding-window
+    hostname: app
+    ports:
+      - "${APP_PORT:-8080}:8080"    # FastAPI application
+      - "6379"                        # Redis (localhost only inside container)
+      - "8765"                        # term_service PTY bridge
+    environment:
+      - SESSION_ID=${SESSION_ID:-dev}
+    cap_add:
+      - SYS_PTRACE
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped

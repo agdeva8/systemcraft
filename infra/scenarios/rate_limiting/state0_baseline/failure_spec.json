@@ -1,0 +1,30 @@
+{
+  "state": "state0_baseline",
+  "description": "No rate limiting — API Gateway passes all traffic to backend. Backend latency (100ms per request) + thread pool saturation causes p99 spike and timeouts under concurrent load.",
+  "single_container": true,
+  "components": {
+    "running": ["redis", "app"],
+    "addable": [],
+    "required_to_advance": []
+  },
+  "machine_config": {
+    "app": {
+      "image": "sc/rate_limiting-state0_baseline:latest",
+      "memory_mb": 1024,
+      "nano_cpus": 1000000000,
+      "environment": {
+        "RATE_LIMITER": "noop",
+        "REDIS_URL": "redis://localhost:6379",
+        "BACKEND_LATENCY_MS": "100",
+        "LOG_SAMPLE_RATE": "200"
+      }
+    }
+  },
+  "failure_thresholds": {
+    "latency_p99_ms_gt": 200,
+    "error_rate_pct_gt": 1,
+    "rate_limited_429_total_eq": 0,
+    "backend_timeout_total_gt": 0
+  },
+  "note": "Backend overload is the failure. No rate limiting means ALL requests hit the simulated backend (100ms each). The event loop thread pool (~40 threads default) saturates → request queueing → p99 latency > 200ms, timeouts exceed 1%. Redis is running but UNUSED for rate limiting."
+}

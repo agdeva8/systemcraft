@@ -1219,7 +1219,7 @@ function buildNodes(traffic, metrics, manifest, onTransitionState, onAddComponen
         ],
       } },
     { id: 'app', type: 'service', position: { x: appX, y: 80 },
-      data: { name: 'App Server', port: ':8080', state: appCpu != null ? `${appCpu}% cpu` : '0% cpu', status: cpuStatus(appCpu), meta: ['uvicorn', hasRedis ? 'cache-aside' : 'no cache'] } },
+      data: { name: 'App Server', port: ':8080', state: appCpu != null ? `${appCpu}% cpu` : '0% cpu', status: cpuStatus(appCpu), meta: ['uvicorn', hasRedis ? 'cache-aside' : hasAnyQueue ? 'queued' : 'direct'] } },
   ]
 
   // Running queues (inline between app and store, queue glyph)
