@@ -2,7 +2,7 @@ import { useState, useCallback, useEffect, useContext, createContext, useRef, us
 import { DockviewReact } from 'dockview'
 import { themeAbyss } from 'dockview-core'
 import 'dockview/dist/styles/dockview.css'
-import { Sparkles, Terminal, Boxes, BookOpen, Code, Play, Activity } from 'lucide-react'
+import { Sparkles, Terminal, Boxes, BookOpen, Code, Play, Activity, Compass } from 'lucide-react'
 import ThemeToggle from './ThemeToggle'
 import { C } from '../theme'
 import DiagramPanel from '../panels/DiagramPanel'
@@ -10,6 +10,7 @@ import TutorPanel from '../panels/TutorPanel'
 import TerminalPanel from '../panels/TerminalPanel'
 import CodePanel from '../panels/CodePanel'
 import LoadConsolePanel from '../panels/LoadConsolePanel'
+import GuidePanel from '../panels/GuidePanel'
 import AiPanel from '../panels/AiPanel'
 import FloatingWrapper from './FloatingWrapper'
 import ErrorBoundary from './ErrorBoundary'
@@ -43,7 +44,11 @@ function DvCode() {
 function DvLoad() {
   return <div className="h-full overflow-hidden"><ErrorBoundary name="Load"><LoadConsolePanel /></ErrorBoundary></div>
 }
+function DvGuide() {
+  return <div className="h-full overflow-hidden"><ErrorBoundary name="Guide"><GuidePanel /></ErrorBoundary></div>
+}
 const DV_COMPONENTS = {
+  guide: DvGuide,
   terminal: DvTerminal,
   diagram: DvDiagram,
   tutor: DvTutor,
@@ -52,10 +57,11 @@ const DV_COMPONENTS = {
 }
 
 /* ── Tab icons (lucide) ────────────────────────────────────────── */
-const TAB_ICONS = { terminal: Terminal, diagram: Boxes, tutor: BookOpen, code: Code, load: Activity }
+const TAB_ICONS = { guide: Compass, terminal: Terminal, diagram: Boxes, tutor: BookOpen, code: Code, load: Activity }
 
 /* ── Panel metadata ─────────────────────────────────────────────── */
 const PANEL_META = {
+  guide:    { title: 'Guide',           verb: 'Start here', ring: C.accent },
   terminal: { title: 'Live Console',    verb: 'Observe',    ring: C.crit   },
   diagram:  { title: 'Architecture',    verb: 'Diagnose',   ring: C.warn   },
   tutor:    { title: 'Socratic Tutor',  verb: 'Understand', ring: C.accent },
@@ -130,7 +136,11 @@ function FloatingCode() {
 function FloatingLoad() {
   return <ErrorBoundary name="Load"><LoadConsolePanel /></ErrorBoundary>
 }
+function FloatingGuide() {
+  return <ErrorBoundary name="Guide"><GuidePanel /></ErrorBoundary>
+}
 const FLOATING_RENDERERS = {
+  guide: FloatingGuide,
   terminal: FloatingTerminal,
   diagram: FloatingDiagram,
   tutor: FloatingTutor,
@@ -139,6 +149,7 @@ const FLOATING_RENDERERS = {
 }
 
 const DV_TAB_COMPONENTS = {
+  guide: CustomTab,
   terminal: CustomTab,
   diagram: CustomTab,
   tutor: CustomTab,
@@ -372,6 +383,13 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
   const STEPS = scenarioMeta.steps
   const OBJECTIVE = scenarioMeta.objective
   const { isConnected } = useSessionLifecycle(sessionId)
+
+  // Step tracker follows the actual infra state (stateN_… → step N+1) so
+  // concept-first boots into deeper states show the right position.
+  useEffect(() => {
+    const m = /^state(\d+)/.exec(currentState || '')
+    if (m) setCurrentStep(Math.min(parseInt(m[1], 10) + 1, STEPS.length))
+  }, [currentState, STEPS.length])
 
   // Persist scenario + sessionId for downstream use (e.g. Scorecard)
   useEffect(() => { sessionStorage.setItem('scenario', scenario) }, [scenario])
@@ -647,6 +665,13 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
       id: 'diagram', component: 'diagram', tabComponent: 'diagram', title: 'Architecture',
       position: { direction: 'right', referencePanel: 'tutor' },
     })
+    event.api.addPanel({
+      id: 'guide', component: 'guide', tabComponent: 'guide', title: 'Guide',
+      position: { direction: 'within', referencePanel: 'tutor' },
+    })
+    // Land users on the Guide so they immediately see what the scenario is
+    // and what to do — first-time intuitiveness over power-user defaults.
+    event.api.getPanel('guide')?.api.setActive()
   }, [])
 
   // Stable callback references — prevents useMemo recomputation and consumer re-renders
