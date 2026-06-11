@@ -9,8 +9,9 @@ import os
 
 from confluent_kafka import Consumer, KafkaException
 from confluent_kafka.admin import AdminClient, NewPartitions
-from confluent_kafka._model import ConsumerGroupTopicPartitions
 from confluent_kafka import TopicPartition
+
+import consumer as consumer_pool
 
 log = logging.getLogger("stream_proc")
 
@@ -68,46 +69,13 @@ def add_partitions(topic: str = "events", count: int = 6) -> int:
 
 
 def _get_member_assignment(group: str, topic: str, partition_count: int) -> dict:
-    """Build a map of partition -> member client_id for a consumer group.
-    Uses AdminClient.describe_consumer_groups to inspect member assignments.
-    Returns dict {partition_num: client_id}."""
-    assignment = {}
-    try:
-        admin = _make_admin()
-        cg_futures = admin.describe_consumer_groups([group], request_timeout=10)
-        desc_future = cg_futures.get(group)
-        if desc_future is None:
-            log.debug("_get_member_assignment: no future for group %s", group)
-            return assignment
-        desc = desc_future.result()
-        if desc is None:
-            log.debug("_get_member_assignment: desc is None for group %s", group)
-            return assignment
-        members = getattr(desc, 'members', None)
-        if members is None:
-            log.debug("_get_member_assignment: no members for group %s", group)
-            return assignment
-        log.debug("_get_member_assignment: %d members in group %s", len(members), group)
-        for member in members:
-            client_id = getattr(member, 'client_id', '') or getattr(member, 'member_id', '') or ''
-            member_assignment = getattr(member, 'assignment', None)
-            if member_assignment is None:
-                log.debug("_get_member_assignment: member %s has no assignment", client_id)
-                continue
-            # assignment.topic_partitions is a list of TopicPartition
-            tps = getattr(member_assignment, 'topic_partitions', None)
-            if tps is None:
-                log.debug("_get_member_assignment: member %s assignment has no topic_partitions", client_id)
-                continue
-            for tp in tps:
-                tp_topic = getattr(tp, 'topic', '')
-                tp_partition = getattr(tp, 'partition', -1)
-                if tp_topic == topic:
-                    assignment[tp_partition] = client_id
-        log.debug("_get_member_assignment result: %s", assignment)
-    except Exception as e:
-        log.debug("_get_member_assignment exception: %s", e, exc_info=True)
-    return assignment
+    """Return {partition: client_id} for a consumer group running in THIS process.
+
+    Reads the local registry maintained by rebalance callbacks in consumer.py.
+    Never calls AdminClient.describe_consumer_groups — that call crashes
+    librdkafka (silent process death) when it races coordinator election
+    (NOT_COORDINATOR) right after consumers join."""
+    return consumer_pool.get_group_assignment(group)
 
 
 def get_consumer_group_state(group: str = "analytics", topic: str = "events") -> dict:
@@ -131,42 +99,33 @@ def get_consumer_group_state(group: str = "analytics", topic: str = "events") ->
             result["error"] = "topic not found"
             return result
 
-        # Get member→partition assignments
+        # Member→partition assignments + member count from the local registry
+        # (the consumers run in this process — no broker round-trip needed)
         member_map = _get_member_assignment(group, topic, partition_count)
+        result["consumer_count"] = consumer_pool.get_group_member_count(group)
 
-        # Describe consumer group — member count
-        try:
-            admin = _make_admin()
-            cg_futures = admin.describe_consumer_groups([group], request_timeout=10)
-            desc_future = cg_futures.get(group)
-            if desc_future:
-                desc = desc_future.result()
-                if desc.members is not None:
-                    result["consumer_count"] = len(desc.members)
-                # Also get state string
-                if hasattr(desc, 'state'):
-                    result["state"] = desc.state
-        except Exception:
-            pass
-
-        # Get committed offsets per partition
+        # Committed offsets per partition via a group-scoped probe consumer.
+        # Consumer.committed() queries the coordinator without joining the
+        # group (no subscribe), and unlike AdminClient.list_consumer_group_offsets
+        # it degrades to a KafkaException instead of crashing on races.
         committed = {}
         try:
-            topic_partitions = [TopicPartition(topic, p) for p in range(partition_count)]
-            ctp = [ConsumerGroupTopicPartitions(group, topic_partitions)]
-            offset_futures = admin.list_consumer_group_offsets(ctp, request_timeout=10)
-            for group_id, fut in offset_futures.items():
-                try:
-                    cgtp_result = fut.result()
-                    for tp in cgtp_result.topic_partitions:
-                        try:
-                            committed[tp.partition] = tp.offset
-                        except Exception:
-                            committed[tp.partition] = -1
-                except Exception:
-                    pass
-        except Exception:
-            pass
+            probe = Consumer({
+                "bootstrap.servers": KAFKA_BOOTSTRAP,
+                "group.id": group,
+                "enable.auto.commit": False,
+            })
+            try:
+                tps = probe.committed(
+                    [TopicPartition(topic, p) for p in range(partition_count)],
+                    timeout=10,
+                )
+                for tp in tps:
+                    committed[tp.partition] = tp.offset if tp.offset >= 0 else -1
+            finally:
+                probe.close()
+        except Exception as exc:
+            log.debug("committed offsets fetch failed (group=%s): %s", group, exc)
 
         # Get watermark offsets
         consumer = _make_meta_consumer()

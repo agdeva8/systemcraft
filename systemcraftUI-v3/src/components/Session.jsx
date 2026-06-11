@@ -342,6 +342,7 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
   const [lastComponentAdded, setLastComponentAdded] = useState(null)
   const [floatingPanels, setFloatingPanels] = useState([])
   const [manifest, setManifest] = useState(null)
+  const [manifestVersion, setManifestVersion] = useState(0)
   const apiRef = useRef(null)
   const pendingRemoval = useRef(new Set())
   const sessionId = liveSessionId ?? view?.session_id
@@ -539,6 +540,9 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
             setRunningComponents(prev => [...prev.filter(c => c !== `${component}:booting` && c !== component), component])
             setAddableComponents(prev => prev.filter(c => c !== component))
             if (opens_file) setLastComponentAdded({ component, opens_file })
+            // Backend state + running_components changed server-side; refetch
+            // manifest so terminal tabs / internals pick up the new component
+            setManifestVersion(v => v + 1)
             return
           }
           if (data.type === 'component_removed') {
@@ -546,6 +550,7 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
             pendingRemoval.current.delete(component)
             setRunningComponents(prev => prev.filter(c => c !== component && c !== `${component}:removing`))
             setAddableComponents(prev => prev.includes(component) ? prev : [...prev, component])
+            setManifestVersion(v => v + 1)
             return
           }
 
@@ -586,7 +591,7 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
     let cancelled = false
     fetchManifest(sessionId).then(m => { if (!cancelled) setManifest(m) }).catch(() => {})
     return () => { cancelled = true }
-  }, [sessionId, appReady, currentState])
+  }, [sessionId, appReady, currentState, manifestVersion])
 
   // Flash cells when they cross thresholds
   useEffect(() => {

@@ -19,14 +19,19 @@ _cpu_prev: dict = {}  # f"{session_id}:{component}" → {total, idle, ts}
 _dead_until: dict = {}  # (session_id, component) → float timestamp; retry after this time
 
 
-async def _exec_in_backend(backend, session_id: str, component: str, cmd: list[str]) -> Optional[str]:
-    """Run a command inside a component via the backend, return stdout as string."""
+async def _exec_in_backend(backend, session_id: str, component: str, cmd: list[str],
+                           timeout: float = 5.0) -> Optional[str]:
+    """Run a command inside a component via the backend, return stdout as string.
+
+    `timeout` is the per-chunk recv timeout — raise it for commands with slow
+    time-to-first-output (kafka CLI tools boot a JVM, ~6-10s).
+    """
     try:
         handle = await backend.exec_in_component(session_id, component, cmd, tty=False)
         chunks = []
         while True:
             try:
-                chunk = await asyncio.wait_for(handle.recv(), timeout=5.0)
+                chunk = await asyncio.wait_for(handle.recv(), timeout=timeout)
                 if not chunk:
                     break
                 chunks.append(chunk)
@@ -445,8 +450,8 @@ async def kafka_internals(backend, session_id: str, group: str = "", topic: str 
     ]
 
     desc_out, topics_out = await asyncio.gather(
-        _exec_in_backend(backend, session_id, "kafka", desc_cmd),
-        _exec_in_backend(backend, session_id, "kafka", topics_cmd),
+        _exec_in_backend(backend, session_id, "kafka", desc_cmd, timeout=20.0),
+        _exec_in_backend(backend, session_id, "kafka", topics_cmd, timeout=20.0),
     )
 
     if desc_out is None:
@@ -492,65 +497,53 @@ async def enrich_stream_proc_metrics(
     returns a minimal kafka dict with available=False so the frontend can
     degrade gracefully.
     """
-    # Attempt to fetch kafka internals (partition-level lag from the broker)
-    kafka_data = await kafka_internals(backend, session_id)
-    available = kafka_data.get("available", False)
-
-    if not available:
-        return base_metrics
-
-    # Default kafka detail structure
-    kafka_detail = {
-        "available": True,
-        "consumer_lag": {
-            "total": kafka_data.get("total_lag", 0),
-            "partitions": kafka_data.get("partitions", []),
-        },
-        "partition_count": kafka_data.get("partition_count", 0),
-        "active_consumers": kafka_data.get("consumer_count", 0),
-        "throughput_bytes_per_sec": 0.0,
-        "analytics": {"members": kafka_data.get("consumer_count", 0), "lag": kafka_data.get("total_lag", 0)},
-        "pubsub": {"enabled": False, "members": 0, "lag": 0, "consumed": 0},
-    }
-
-    # Try to fetch /kafka-state from the app for richer analytics+pubsub data
+    # Source of truth is the app's /kafka-state: the app caches broker lag in a
+    # background thread every 2s, so this is a cheap HTTP call. Never shell out
+    # to the kafka CLI here — the JVM tools take 6-10s and this runs every
+    # metrics tick (kafka_internals stays CLI-based for the on-demand
+    # /internals/kafka endpoint only).
     if app_port is not None or app_host != "localhost":
         target_host = app_host
         target_port = app_port or 8080
     else:
         try:
-            app_port = await backend.get_container_port(session_id, "app", 8080)
+            target_port = await backend.get_container_port(session_id, "app", 8080)
             target_host = "localhost"
-            target_port = app_port
         except Exception:
-            app_port = None
             target_port = None
 
-    if target_port is not None:
-        try:
-            host_part = f"[{target_host}]" if ":" in target_host else target_host
-            async with httpx.AsyncClient(timeout=3.0) as client:
-                resp = await client.get(f"http://{host_part}:{target_port}/kafka-state")
-                if resp.status_code == 200:
-                    state_data = resp.json()
-                    # Merge member assignments from kafka-state into partition entries
-                    member_by_partition = {
-                        p["partition"]: p.get("member", "-")
-                        for p in state_data.get("partitions", [])
-                    }
-                    for p in kafka_detail["consumer_lag"]["partitions"]:
-                        pn = p.get("partition")
-                        if pn is not None:
-                            p["member"] = member_by_partition.get(pn, p.get("consumer", "-"))
-                    # Override analytics/pubsub with live data from the app
-                    kafka_detail["analytics"] = state_data.get("analytics", kafka_detail["analytics"])
-                    kafka_detail["pubsub"] = state_data.get("pubsub", kafka_detail["pubsub"])
-                    kafka_detail["active_consumers"] = (
-                        state_data.get("analytics", {}).get("members", 0)
-                        or kafka_data.get("consumer_count", 0)
-                    )
-        except Exception as exc:
-            logger.debug("Could not fetch /kafka-state for session %s: %s", session_id[:8], exc)
+    if target_port is None:
+        return base_metrics
+
+    try:
+        host_part = f"[{target_host}]" if ":" in target_host else target_host
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            resp = await client.get(f"http://{host_part}:{target_port}/kafka-state")
+            resp.raise_for_status()
+            state_data = resp.json()
+    except Exception as exc:
+        logger.debug("Could not fetch /kafka-state for session %s: %s", session_id[:8], exc)
+        return base_metrics
+
+    partitions = state_data.get("partitions", [])
+    total_lag = sum(p.get("lag", 0) or 0 for p in partitions)
+    analytics = state_data.get("analytics", {}) or {}
+    consumer_count = analytics.get("members", 0) or len(
+        {p.get("member") for p in partitions if p.get("member") and p.get("member") != "-"}
+    )
+
+    kafka_detail = {
+        "available": True,
+        "consumer_lag": {
+            "total": analytics.get("lag", total_lag),
+            "partitions": partitions,
+        },
+        "partition_count": len(partitions),
+        "active_consumers": consumer_count,
+        "throughput_bytes_per_sec": 0.0,
+        "analytics": analytics or {"members": consumer_count, "lag": total_lag},
+        "pubsub": state_data.get("pubsub", {"enabled": False, "members": 0, "lag": 0, "consumed": 0}),
+    }
 
     # Compute throughput from produce + consume rates (messages/sec * estimated bytes/msg)
     produce_rate = base_metrics.get("produce_rate", 0) or 0
@@ -563,10 +556,10 @@ async def enrich_stream_proc_metrics(
 
     # Also ensure flat kafka fields are populated from internals if the app-level
     # metrics were unavailable (e.g. app metrics endpoint returned before kafka was ready)
-    if enriched.get("kafka_consumer_lag") is None and kafka_data.get("total_lag") is not None:
-        enriched["kafka_consumer_lag"] = kafka_data["total_lag"]
-    if enriched.get("kafka_consumer_count") is None and kafka_data.get("consumer_count") is not None:
-        enriched["kafka_consumer_count"] = kafka_data["consumer_count"]
+    if enriched.get("kafka_consumer_lag") is None:
+        enriched["kafka_consumer_lag"] = kafka_detail["consumer_lag"]["total"]
+    if enriched.get("kafka_consumer_count") is None and consumer_count:
+        enriched["kafka_consumer_count"] = consumer_count
 
     return enriched
 

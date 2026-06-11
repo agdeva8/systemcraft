@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import os
+import socket
 import time
 from typing import Any, AsyncIterator, Callable, Optional
 
@@ -56,6 +57,15 @@ _DEFAULT_PROBE: dict[str, list[str]] = {
         ),
     ],
 }
+
+
+def _free_host_port() -> int:
+    """Grab an ephemeral host port from the OS for an explicit port binding."""
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
 
 
 def _as_shell(test: list[str]) -> list[str]:
@@ -395,10 +405,13 @@ class DockerBackend:
             "RestartPolicy": {"Name": restart_name},
         }
 
-        # Port bindings: auto-assign host port
+        # Port bindings: pin an explicit free host port. HostPort "" would let
+        # Docker re-roll the mapping every time RestartPolicy restarts the
+        # container, stranding k6 targets and any resolved-port consumers.
         if spec.ports:
             host_cfg["PortBindings"] = {
-                p: [{"HostPort": ""}] for p in spec.ports
+                p: [{"HostPort": str(hp) if hp else str(_free_host_port())}]
+                for p, hp in spec.ports.items()
             }
 
         if spec.volumes:
@@ -1013,8 +1026,12 @@ class DockerBackend:
     async def stats(self, session_id: str, component: str) -> Optional[dict]:
         """Return live CPU / memory stats for a component container via Docker stats API.
 
-        Uses GET /containers/{name}/stats?stream=false (one-shot, not streaming).
-        Computes CPU percent from cpu_stats / precpu_stats delta.
+        Uses GET /containers/{name}/stats?stream=false&one-shot=true. one-shot
+        returns immediately but leaves precpu_stats empty, so CPU percent is
+        computed against the previous one-shot sample cached per container
+        (first call yields cpu_percent=None). stream=false without one-shot
+        blocks ~1s per call while the daemon double-samples — too slow for the
+        per-second metrics tick.
 
         No /proc/stat or /proc fallbacks — those were needed only under the old
         single-container supervisord model.
@@ -1024,7 +1041,7 @@ class DockerBackend:
             try:
                 resp = await client.get(
                     f"{self._api_base}/containers/{cname}/stats",
-                    params={"stream": "false"},
+                    params={"stream": "false", "one-shot": "true"},
                     timeout=10.0,
                 )
                 if resp.status_code != 200:
@@ -1045,13 +1062,23 @@ class DockerBackend:
         precpu_stats = data.get("precpu_stats", {})
         memory_stats = data.get("memory_stats", {})
 
-        # Compute CPU percent (standard Docker formula)
+        # Compute CPU percent (standard Docker formula). one-shot leaves
+        # precpu_stats zeroed, so fall back to the cached previous sample.
         cpu_percent = None
         try:
-            cpu_delta = cpu_stats["cpu_usage"]["total_usage"] - precpu_stats["cpu_usage"]["total_usage"]
-            system_delta = cpu_stats.get("system_cpu_usage", 0) - precpu_stats.get("system_cpu_usage", 0)
+            cpu_total = cpu_stats["cpu_usage"]["total_usage"]
+            system_total = cpu_stats.get("system_cpu_usage", 0)
             num_cpus = cpu_stats.get("online_cpus", 1)
-            if system_delta > 0 and cpu_delta > 0:
+            pre_cpu = precpu_stats.get("cpu_usage", {}).get("total_usage", 0)
+            pre_system = precpu_stats.get("system_cpu_usage", 0)
+            if not pre_system:
+                cached = self._stats_prev.get(cname)
+                if cached:
+                    pre_cpu, pre_system = cached
+            self._stats_prev[cname] = (cpu_total, system_total)
+            cpu_delta = cpu_total - pre_cpu
+            system_delta = system_total - pre_system
+            if pre_system and system_delta > 0 and cpu_delta > 0:
                 cpu_percent = round((cpu_delta / system_delta) * num_cpus * 100.0, 1)
         except (KeyError, TypeError, ZeroDivisionError):
             pass

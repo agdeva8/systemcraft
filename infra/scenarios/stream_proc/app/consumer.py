@@ -54,6 +54,60 @@ _worker_msg_count: dict[int, int] = {}
 _worker_msg_count_lock = threading.Lock()
 
 # ---------------------------------------------------------------------------
+# Live partition assignments per group — maintained by on_assign/on_revoke
+# rebalance callbacks (which run inside each worker's own poll thread).
+# This is the source of truth for member→partition maps: querying the broker
+# via AdminClient.describe_consumer_groups crashes librdkafka hard (process
+# death, no traceback) when it races coordinator election (NOT_COORDINATOR).
+# ---------------------------------------------------------------------------
+
+_assignment_lock = threading.Lock()
+_group_assignments: dict = {}  # group -> {partition: client_id}
+
+
+def _record_assignment(group: str, client_id: str, partitions: list) -> None:
+    with _assignment_lock:
+        ga = {p: cid for p, cid in _group_assignments.get(group, {}).items() if cid != client_id}
+        for p in partitions:
+            ga[p] = client_id
+        _group_assignments[group] = ga
+
+
+def _clear_assignment(group: str, client_id: str) -> None:
+    with _assignment_lock:
+        ga = _group_assignments.get(group, {})
+        _group_assignments[group] = {p: cid for p, cid in ga.items() if cid != client_id}
+
+
+def get_group_assignment(group: str) -> dict:
+    """Return {partition: client_id} for a locally-running consumer group."""
+    with _assignment_lock:
+        return dict(_group_assignments.get(group, {}))
+
+
+def get_group_member_count(group: str) -> int:
+    """Live member count for a locally-running consumer group."""
+    if group == "analytics":
+        return current_consumer_count()
+    if group == "pubsub-demo":
+        return pubsub_member_count()
+    with _assignment_lock:
+        return len(set(_group_assignments.get(group, {}).values()))
+
+
+def _rebalance_callbacks(group: str, client_id: str):
+    """Build (on_assign, on_revoke) for subscribe()."""
+    def on_assign(_c, tps):
+        _record_assignment(group, client_id, [tp.partition for tp in tps])
+        log.info("%s assigned partitions %s", client_id, sorted(tp.partition for tp in tps))
+
+    def on_revoke(_c, _tps):
+        _clear_assignment(group, client_id)
+
+    return on_assign, on_revoke
+
+
+# ---------------------------------------------------------------------------
 # Analytics consumer pool (group 'analytics')
 # ---------------------------------------------------------------------------
 
@@ -163,7 +217,8 @@ def _worker_loop(worker_index: int, stop_event: threading.Event, worker_dict: di
             c = create_consumer(worker_index)
             my_consumer = c
             worker_dict["consumer"] = c
-            c.subscribe(["events"])
+            on_assign, on_revoke = _rebalance_callbacks("analytics", f"analytics-consumer-{worker_index}")
+            c.subscribe(["events"], on_assign=on_assign, on_revoke=on_revoke)
             log.info("Consumer %d subscribed to topic 'events'", worker_index)
 
             # ── At-least-once demo: detect restart-after-crash ───────────
@@ -405,7 +460,8 @@ def _pubsub_worker_loop(worker_index: int, stop_event: threading.Event) -> None:
         try:
             c = create_consumer(worker_index, group="pubsub-demo", client_prefix="pubsub-consumer")
             my_consumer = c
-            c.subscribe(["events"])
+            on_assign, on_revoke = _rebalance_callbacks("pubsub-demo", f"pubsub-consumer-{worker_index}")
+            c.subscribe(["events"], on_assign=on_assign, on_revoke=on_revoke)
             log.info("Pubsub consumer %d subscribed to topic 'events' (group=pubsub-demo)", worker_index)
 
             while not stop_event.is_set():

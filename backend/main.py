@@ -707,6 +707,25 @@ async def get_session_events(session_id: str):
         return {"produced": [], "consumed": []}
 
 
+@app.get("/api/session/{session_id}/aggregates")
+async def get_session_aggregates(session_id: str):
+    """Proxy the app's /aggregates (postgres event_counts) for the load console."""
+    _EMPTY = {"aggregates": [], "total_events": 0, "distinct_types": 0}
+    try:
+        info = session_manager.get_session_info(session_id)
+        if not info or info.get("scenario") != "stream_proc":
+            return _EMPTY
+        base_url = await _resolve_kafka_app_url(session_id)
+        if not base_url:
+            return _EMPTY
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            resp = await client.get(f"{base_url}/aggregates")
+            resp.raise_for_status()
+            return resp.json()
+    except Exception:
+        return _EMPTY
+
+
 # ── Kafka Control (proxy to app) ───────────────────────────────────────────────
 
 async def _resolve_kafka_app_url(session_id: str) -> Optional[str]:

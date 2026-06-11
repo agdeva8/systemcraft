@@ -799,28 +799,54 @@ http_request_latency_seconds 0.12
 # ── enrich_stream_proc_metrics() ──────────────────────────────────────────────────
 
 
+class _FakeKafkaStateResponse:
+    """Stub httpx response for the app's /kafka-state endpoint."""
+
+    def __init__(self, payload, status_code=200):
+        self._payload = payload
+        self.status_code = status_code
+
+    def json(self):
+        return self._payload
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+
+def _fake_kafka_state_client(payload=None, exc=None):
+    """Build a fake httpx.AsyncClient class serving /kafka-state."""
+    class _Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc_info):
+            return False
+
+        async def get(self, url):
+            if exc is not None:
+                raise exc
+            return _FakeKafkaStateResponse(payload)
+
+    return _Client
+
+
 @pytest.mark.anyio
 async def test_enrich_stream_proc_metrics_adds_kafka_detail():
-    """When kafka internals are available, enrich adds a 'kafka' key with partition detail."""
-    desc = """\
-GROUP           TOPIC           PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG  CONSUMER-ID     HOST            CLIENT-ID
-analytics       events          0          5000            10000           5000 consumer-1-abc  /127.0.0.1     consumer-1
-analytics       events          1          8000            10000           2000 consumer-2-def  /127.0.0.1     consumer-2
-"""
-    topics = "Topic: events\tPartitionCount: 2\tReplicationFactor: 1\n"
+    """When the app's /kafka-state is reachable, enrich adds a 'kafka' key with partition detail."""
+    state = {
+        "partitions": [
+            {"partition": 0, "current_offset": 5000, "log_end_offset": 10000, "lag": 5000, "member": "consumer-1"},
+            {"partition": 1, "current_offset": 8000, "log_end_offset": 10000, "lag": 2000, "member": "consumer-2"},
+        ],
+        "analytics": {"members": 2, "lag": 7000},
+        "pubsub": {"enabled": False, "members": 0, "lag": 0, "consumed": 0},
+    }
 
     backend = make_backend()
-
-    async def _side(sid, comp, cmd, tty=False):
-        joined = " ".join(cmd) if cmd else ""
-        if comp == "kafka":
-            if "consumer-groups" in joined:
-                return MockExecHandle(desc)
-            if "topics" in joined:
-                return MockExecHandle(topics)
-        return MockExecHandle("")
-
-    backend.exec_in_component = AsyncMock(side_effect=_side)
 
     base = {
         "ts": 1000000,
@@ -830,7 +856,8 @@ analytics       events          1          8000            10000           2000 
         "kafka_consumer_count": None,
     }
 
-    result = await enrich_stream_proc_metrics(backend, "sid-enrich", base)
+    with patch("metrics_collector.httpx.AsyncClient", _fake_kafka_state_client(state)):
+        result = await enrich_stream_proc_metrics(backend, "sid-enrich", base)
 
     # Original fields preserved
     assert result["produce_rate"] == 450.2
@@ -859,9 +886,8 @@ analytics       events          1          8000            10000           2000 
 
 @pytest.mark.anyio
 async def test_enrich_stream_proc_metrics_no_kafka_available():
-    """When kafka_internals returns unavailable, base metrics are returned unchanged."""
+    """When /kafka-state is unreachable, base metrics are returned unchanged."""
     backend = make_backend()
-    backend.exec_in_component = AsyncMock(side_effect=Exception("connection refused"))
 
     base = {
         "ts": 1000000,
@@ -871,7 +897,9 @@ async def test_enrich_stream_proc_metrics_no_kafka_available():
         "kafka_consumer_count": None,
     }
 
-    result = await enrich_stream_proc_metrics(backend, "sid-nokafka", base)
+    with patch("metrics_collector.httpx.AsyncClient",
+               _fake_kafka_state_client(exc=Exception("connection refused"))):
+        result = await enrich_stream_proc_metrics(backend, "sid-nokafka", base)
 
     # Should return base_metrics unchanged — no kafka key, no backfill
     assert "kafka" not in result
@@ -881,22 +909,15 @@ async def test_enrich_stream_proc_metrics_no_kafka_available():
 
 @pytest.mark.anyio
 async def test_enrich_stream_proc_metrics_backfills_flat_fields():
-    """When app-level kafka metrics are None but internals are available, flat fields get backfilled."""
-    desc = """\
-GROUP           TOPIC           PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG  CONSUMER-ID
-analytics       events          0          3000            3000            0    consumer-1
-"""
+    """When app-level kafka metrics are None but /kafka-state is available, flat fields get backfilled."""
+    state = {
+        "partitions": [
+            {"partition": 0, "current_offset": 3000, "log_end_offset": 3000, "lag": 0, "member": "consumer-1"},
+        ],
+        "analytics": {"members": 1, "lag": 0},
+        "pubsub": {"enabled": False, "members": 0, "lag": 0, "consumed": 0},
+    }
     backend = make_backend()
-
-    async def _side(sid, comp, cmd, tty=False):
-        joined = " ".join(cmd) if cmd else ""
-        if comp == "kafka" and "consumer-groups" in joined:
-            return MockExecHandle(desc)
-        if comp == "kafka" and "topics" in joined:
-            return MockExecHandle("Topic: events\tPartitionCount: 1\n")
-        return MockExecHandle("")
-
-    backend.exec_in_component = AsyncMock(side_effect=_side)
 
     base = {
         "ts": 1000000,
@@ -906,7 +927,8 @@ analytics       events          0          3000            3000            0    
         "consume_rate": 0,
     }
 
-    result = await enrich_stream_proc_metrics(backend, "sid-backfill", base)
+    with patch("metrics_collector.httpx.AsyncClient", _fake_kafka_state_client(state)):
+        result = await enrich_stream_proc_metrics(backend, "sid-backfill", base)
 
     # Flat fields get backfilled from internals
     assert result["kafka_consumer_lag"] == 0
