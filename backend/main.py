@@ -1097,13 +1097,40 @@ async def terminal_ws(websocket: WebSocket, session_id: str, service: str):
 
     scenario = info.get("scenario", "url_shortener")
     db_name = catalog_data.scenario_db_name(scenario)
+    # Kafka console is built inline rather than baked into the image (the old
+    # /kafka-console.sh lived in the retired per-state stream_proc image; the
+    # standalone sc/kafka image doesn't carry it).
+    kafka_console = r"""
+export PATH=/opt/kafka/bin:$PATH
+mkdir -p /root/kafka-zdotdir
+cat > /root/kafka-zdotdir/.zshrc <<'ZRC'
+export PATH=/opt/kafka/bin:$PATH
+alias topics='kafka-topics.sh --bootstrap-server localhost:9092'
+alias groups='kafka-consumer-groups.sh --bootstrap-server localhost:9092'
+alias consume='kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic events'
+PROMPT='kafka> '
+ZRC
+cat <<'BANNER'
+=== Kafka console ===
+
+  topics --list                          # list topics
+  topics --describe --topic events       # describe a topic
+  groups --describe --all-groups         # show consumer group lag
+  consume --from-beginning               # tail the events topic
+
+  (also: kafka-topics.sh, kafka-consumer-groups.sh, kafka-console-consumer.sh)
+
+BANNER
+export ZDOTDIR=/root/kafka-zdotdir
+exec zsh -i
+"""
     shell_map = {
         "postgres": ["sh", "-c",
             "until pg_isready -U postgres -h 127.0.0.1 -q 2>/dev/null; do sleep 0.5; done; "
             f"psql -U postgres -d {db_name} "
             '--variable=PROMPT1="sql> " --variable=PROMPT2="sql> "'],
         "redis": ["redis-cli"],
-        "kafka": ["/kafka-console.sh"],
+        "kafka": ["sh", "-c", kafka_console],
         "app": ["/usr/bin/zsh"],
     }
     shell_cmd = shell_map.get(service, ["/bin/sh"])
