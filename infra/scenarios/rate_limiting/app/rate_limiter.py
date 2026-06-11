@@ -111,22 +111,13 @@ def check_rate_limit_token_bucket(client_id: str) -> RateLimitResult:
     key = _token_bucket_key(client_id)
 
     try:
+        # Initialize the bucket for this window first (SET NX — only one
+        # request wins the init), then consume a token atomically. DECR-first
+        # doesn't work: DECR on a missing key creates it at -1, which makes a
+        # subsequent SET NX a no-op and the bucket never gets its capacity.
+        ttl = TOKEN_BUCKET_WINDOW_S * 2 + 5
+        r.set(key, TOKEN_BUCKET_SIZE, nx=True, ex=ttl)
         remaining = r.decr(key)
-
-        # If the key was missing, DECR creates it with value 0 then decrements → -1.
-        # Initialize the bucket with correct capacity and retry.
-        if remaining == -1:
-            # SET key=TOKEN_BUCKET_SIZE-1 with TTL covering the window +
-            # 2x buffer so stale keys auto-expire.
-            ttl = TOKEN_BUCKET_WINDOW_S * 2 + 5
-            # Use SET NX to avoid a race where two requests initialize simultaneously
-            was_set = r.set(key, TOKEN_BUCKET_SIZE, nx=True, ex=ttl)
-            if was_set:
-                # We created the bucket — decrement again to consume our token
-                remaining = r.decr(key)
-            else:
-                # Another request just created the key; re-decrement
-                remaining = r.decr(key)
 
         reset_at = (int(time.time() / TOKEN_BUCKET_WINDOW_S) + 1) * TOKEN_BUCKET_WINDOW_S
 

@@ -36,7 +36,7 @@ recent_requests = deque(maxlen=20)
 
 def record_request(elapsed: float, allowed: bool, denied: bool, error: bool):
     global request_count, request_allowed, request_denied, request_errors
-    global latency_sum, latency_count
+    global latency_sum, latency_count, rate_limited_429
 
     request_count += 1
     latency_sum += elapsed

@@ -6,7 +6,7 @@ from collections import deque
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
 import metrics as m
@@ -238,12 +238,15 @@ async def process_request(body: ProcessBody = None):
                 client_id, result.limit_type, result.limit, result.remaining, elapsed * 1000,
             )
 
-        return {
-            "status": "rate_limited",
-            "client_id": client_id,
-            "rate_limit": result.asdict(),
-            "latency_ms": round(elapsed * 1000, 2),
-        }
+        return JSONResponse(
+            status_code=429,
+            content={
+                "status": "rate_limited",
+                "client_id": client_id,
+                "rate_limit": result.asdict(),
+                "latency_ms": round(elapsed * 1000, 2),
+            },
+        )
 
     # ── Simulated backend work ────────────────────────────────────────────
     #
