@@ -313,14 +313,23 @@ export default function TerminalPanel() {
 
   const [activeTab, setActiveTab] = useState('')
   const tabsScrollRef = useRef(null)
+  const userPickedRef = useRef(false)
 
-  // Set default active tab when tabs change
+  // Set default active tab when tabs change. Before the manifest loads only
+  // the 'logs' pseudo-tab exists, so activeTab starts as 'logs'; once real
+  // terminal names arrive, move to the first one unless the user picked a
+  // tab themselves ('logs' is always present, so the not-found check alone
+  // never fires).
   useEffect(() => {
     if (!tabs.length) return
     if (!tabs.find(t => t.id === activeTab)) {
       setActiveTab(tabs[0]?.id || '')
+      return
     }
-  }, [tabs, activeTab])
+    if (!userPickedRef.current && activeTab === 'logs' && terminalNames.length) {
+      setActiveTab(terminalNames[0])
+    }
+  }, [tabs, activeTab, terminalNames])
 
   const scrollTabs = (dir) => {
     if (tabsScrollRef.current) tabsScrollRef.current.scrollLeft += dir * 100
@@ -341,7 +350,7 @@ export default function TerminalPanel() {
           {tabs.map(t => (
             <button
               key={t.id}
-              onClick={() => setActiveTab(t.id)}
+              onClick={() => { userPickedRef.current = true; setActiveTab(t.id) }}
               className="px-[1.75rem] h-full font-mono text-[0.8125rem] flex items-center gap-[0.875rem] cursor-pointer whitespace-nowrap bg-transparent border-0 border-r border-line1 relative shrink-0 transition-colors"
               style={{
                 color: activeTab === t.id ? C.ink1 : C.ink3,

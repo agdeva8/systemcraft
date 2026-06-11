@@ -59,18 +59,10 @@ export const SCENARIO_SERVICES = {
   },
 
   blob_store: {
-    core: ['client', 'app', 'postgres'],
-    addable: [
-      {
-        id: 's3',
-        name: 'S3 (LocalStack)',
-        port: ':4566',
-        meta: ['object store', 'local'],
-        addState: 'state1_presigned',
-        removeState: 'state0_baseline',
-        presentIn: ['state1_presigned', 'state2_multipart', 'state3_cdn'],
-      },
-    ],
+    // s3 runs in every state — state transitions switch the upload mode
+    // (direct → presigned → CDN), not the component set.
+    core: ['client', 'app', 'postgres', 's3'],
+    addable: [],
   },
 
   stream_proc: {

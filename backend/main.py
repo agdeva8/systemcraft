@@ -1124,6 +1124,57 @@ BANNER
 export ZDOTDIR=/root/kafka-zdotdir
 exec zsh -i
 """
+    # Elasticsearch console: ES image ships no dedicated CLI, so expose curl
+    # helpers against the local node (bash function survives arguments,
+    # aliases don't).
+    es_console = r"""
+cat > /tmp/.es_bashrc <<'BRC'
+es() { curl -s "http://localhost:9200$1" "${@:2}"; echo; }
+alias health='es /_cluster/health?pretty'
+alias indices='es "/_cat/indices?v"'
+alias shards='es "/_cat/shards?v"'
+alias count='es /jobs/_count?pretty'
+search() { es "/jobs/_search?pretty" -H 'Content-Type: application/json' -d "{\"query\":{\"match\":{\"title\":\"$*\"}}}"; }
+PS1='es> '
+BRC
+cat <<'BANNER'
+=== Elasticsearch console ===
+
+  health                       # cluster health
+  indices                      # list indices (doc counts, size)
+  shards                       # shard assignment
+  count                        # docs in the jobs index
+  search <terms>               # full-text search the jobs index
+  es /jobs/_mapping?pretty     # raw API: es <path> [curl args]
+
+BANNER
+exec bash --rcfile /tmp/.es_bashrc -i
+"""
+    # LocalStack S3 console: awslocal wraps the aws CLI pointed at the
+    # local endpoint.
+    s3_console = r"""
+cat > /tmp/.s3_bashrc <<'BRC'
+alias buckets='awslocal s3 ls'
+alias objects='awslocal s3 ls s3://blobs --recursive --human-readable'
+alias usage='awslocal s3 ls s3://blobs --recursive --summarize | tail -2'
+s3() { awslocal s3 "$@"; }
+s3api() { awslocal s3api "$@"; }
+PS1='s3> '
+BRC
+cat <<'BANNER'
+=== S3 (LocalStack) console ===
+
+  buckets                          # list buckets
+  objects                          # list objects in the blobs bucket
+  usage                            # object count + total size
+  s3 cp s3://blobs/<key> /tmp/f    # download an object
+  s3api head-object --bucket blobs --key <key>
+
+  (awslocal = aws CLI against this LocalStack node)
+
+BANNER
+exec bash --rcfile /tmp/.s3_bashrc -i
+"""
     shell_map = {
         "postgres": ["sh", "-c",
             "until pg_isready -U postgres -h 127.0.0.1 -q 2>/dev/null; do sleep 0.5; done; "
@@ -1131,6 +1182,8 @@ exec zsh -i
             '--variable=PROMPT1="sql> " --variable=PROMPT2="sql> "'],
         "redis": ["redis-cli"],
         "kafka": ["sh", "-c", kafka_console],
+        "elasticsearch": ["sh", "-c", es_console],
+        "s3": ["sh", "-c", s3_console],
         "app": ["/usr/bin/zsh"],
     }
     shell_cmd = shell_map.get(service, ["/bin/sh"])
