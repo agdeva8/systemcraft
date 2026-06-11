@@ -1,26 +1,59 @@
 {
   "state": "state1_fan_out_read",
-  "description": "Fan-out on read — fast writes but slow reads under load. No pre-computation at write time. At read time, system joins follows→posts to build feed. FEED_READ_DELAY_MS=30 adds 30ms per read. Users following many people experience high read latency. DB pool contention shifts from writes to reads.",
-  "single_container": true,
+  "description": "Fan-out on read \u2014 fast writes but slow reads under load. No pre-computation at write time. At read time, system joins follows\u2192posts to build feed. FEED_READ_DELAY_MS=30 adds 30ms per read. Users following many people experience high read latency. DB pool contention shifts from writes to reads.",
+  "single_container": false,
   "components": {
-    "running": ["postgres", "app"],
-    "addable": ["redis"],
-    "required_to_advance": ["redis"]
+    "running": [
+      "postgres",
+      "app"
+    ],
+    "addable": [
+      "redis"
+    ],
+    "required_to_advance": [
+      "redis"
+    ]
   },
   "machine_config": {
     "app": {
-      "image": "sc/fan_out-state1_fan_out_read:latest",
+      "image": "sc/fan-out-app:latest",
       "memory_mb": 2048,
       "nano_cpus": 1500000000,
       "environment": {
         "FANOUT_MODE": "read",
         "ENABLE_REDIS": "false",
-        "DATABASE_URL": "postgresql://postgres:postgres@localhost:5432/fanout",
+        "DATABASE_URL": "postgresql://postgres:postgres@{pg_hostname}:5432/fanout",
         "DB_POOL_SIZE": "15",
         "DB_MIN_POOL_SIZE": "5",
-        "PG_MAX_CONNECTIONS": "40",
         "FANOUT_HOLD_DELAY_MS": "0",
         "FEED_READ_DELAY_MS": "30"
+      }
+    },
+    "redis": {
+      "image": "sc/redis:latest",
+      "memory_mb": 256,
+      "nano_cpus": 200000000,
+      "health_check": "redis-cli ping",
+      "advances_to": "state2_write_amplification",
+      "app_env_set": {
+        "FANOUT_MODE": "hybrid",
+        "ENABLE_REDIS": "true",
+        "FEED_CACHE_TTL": "30",
+        "DB_POOL_SIZE": "20",
+        "DB_MIN_POOL_SIZE": "10",
+        "REDIS_URL": "redis://{redis_hostname}:6379/0"
+      }
+    },
+    "postgres": {
+      "image": "sc/postgres-urlshortener:latest",
+      "memory_mb": 512,
+      "nano_cpus": 250000000,
+      "health_check": "pg_isready -U postgres -h 127.0.0.1",
+      "environment": {
+        "POSTGRES_HOST_AUTH_METHOD": "trust",
+        "POSTGRES_DB": "fanout",
+        "PG_MAX_CONNECTIONS": "40",
+        "SC_SCENARIO": "fan_out"
       }
     }
   },

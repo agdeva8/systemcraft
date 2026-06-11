@@ -1,26 +1,50 @@
 {
   "state": "state1_kafka",
-  "description": "Kafka added — async produce+consume decouples writes. 6 partitions, 6 consumers batch-write, lag drains to ~0.",
-  "single_container": true,
+  "description": "Kafka added \u2014 async produce+consume decouples writes. 6 partitions, 6 consumers batch-write, lag drains to ~0.",
+  "single_container": false,
   "components": {
-    "running": ["kafka", "postgres", "app"],
+    "running": [
+      "kafka",
+      "postgres",
+      "app"
+    ],
     "addable": [],
     "required_to_advance": []
   },
   "machine_config": {
     "app": {
-      "image": "sc/stream_proc-state1_kafka:latest",
+      "image": "sc/stream-proc-app:latest",
       "memory_mb": 2048,
       "nano_cpus": 1500000000,
       "environment": {
         "INGEST_MODE": "async",
         "ENABLE_KAFKA": "true",
-        "DATABASE_URL": "postgresql://postgres@localhost:5432/analytics",
-        "KAFKA_BOOTSTRAP": "localhost:9092",
+        "DATABASE_URL": "postgresql://postgres@{pg_hostname}:5432/analytics",
+        "KAFKA_BOOTSTRAP": "{kafka_hostname}:9092",
         "KAFKA_PARTITIONS": "6",
         "KAFKA_CONSUMERS": "6",
-        "DB_POOL_SIZE": "20",
-        "PG_MAX_CONNECTIONS": "100"
+        "DB_POOL_SIZE": "20"
+      }
+    },
+    "kafka": {
+      "image": "sc/kafka:latest",
+      "memory_mb": 768,
+      "nano_cpus": 500000000,
+      "health_check": "python3 -c \"import socket; s=socket.socket(); s.settimeout(2); s.connect(('localhost',9092)); s.close()\"",
+      "environment": {
+        "KAFKA_ADVERTISED_HOST": "{kafka_hostname}"
+      }
+    },
+    "postgres": {
+      "image": "sc/postgres-urlshortener:latest",
+      "memory_mb": 512,
+      "nano_cpus": 250000000,
+      "health_check": "pg_isready -U postgres -h 127.0.0.1",
+      "environment": {
+        "POSTGRES_HOST_AUTH_METHOD": "trust",
+        "POSTGRES_DB": "analytics",
+        "PG_MAX_CONNECTIONS": "100",
+        "SC_SCENARIO": "stream_proc"
       }
     }
   },
@@ -29,5 +53,5 @@
     "error_rate_pct_eq": 0,
     "kafka_consumer_lag_lt": 100
   },
-  "note": "Kafka decouples writes — ingest returns immediately (p99<50ms), consumers batch-write 200 msgs/txn, lag drains to ~0 in steady state."
+  "note": "Kafka decouples writes \u2014 ingest returns immediately (p99<50ms), consumers batch-write 200 msgs/txn, lag drains to ~0 in steady state."
 }

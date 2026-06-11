@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import time
 from typing import Optional
 
@@ -122,7 +123,7 @@ async def _fetch_app_metrics(
     raw = await _exec_in_backend(
         backend,
         session_id,
-        "session",
+        "app",
         ["curl", "-sf", "--max-time", "2", "http://127.0.0.1:8080/metrics"],
     )
     if raw and "http_request" in raw:
@@ -357,7 +358,7 @@ def parse_kafka_consumer_groups(text: str) -> dict:
     # Find the column header line (starts with GROUP or contains TOPIC PARTITION)
     data_start = 0
     for i, line in enumerate(lines):
-        if "GROUP" in line.upper() and "TOPIC" in line.upper() and "PARTITION" in line.upper():
+        if "GROUP" in line.upper() and "TOPIC" in line.upper():
             data_start = i + 1
             # Build column map from header
             cols = line.split()
@@ -365,7 +366,7 @@ def parse_kafka_consumer_groups(text: str) -> dict:
     else:
         # No header found — maybe error text
         joined = " ".join(lines[:3])
-        if "not available" in joined.lower() or "can't connect" in joined.lower():
+        if "not available" in joined.lower() or "can't connect" in joined.lower() or "could not" in joined.lower():
             return {"available": False, "error": joined[:200]}
         if "consumer group" in joined.lower() and ("not exist" in joined.lower() or "not ready" in joined.lower() or "does not exist" in joined.lower()):
             return {"available": False, "error": "consumer group not ready or does not exist"}

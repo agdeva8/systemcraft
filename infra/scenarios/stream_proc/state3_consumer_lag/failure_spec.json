@@ -1,26 +1,50 @@
 {
   "state": "state3_consumer_lag",
-  "description": "Kafka consumer lag — 1 consumer assigned all 6 partitions cannot drain as fast as producers fill the topic. Lag accumulates monotonically; latency drifts up as the single consumer bottlenecks on serial batch writes.",
-  "single_container": true,
+  "description": "Kafka consumer lag \u2014 1 consumer assigned all 6 partitions cannot drain as fast as producers fill the topic. Lag accumulates monotonically; latency drifts up as the single consumer bottlenecks on serial batch writes.",
+  "single_container": false,
   "components": {
-    "running": ["kafka", "postgres", "app"],
+    "running": [
+      "kafka",
+      "postgres",
+      "app"
+    ],
     "addable": [],
     "required_to_advance": []
   },
   "machine_config": {
     "app": {
-      "image": "sc/stream_proc-state3_consumer_lag:latest",
+      "image": "sc/stream-proc-app:latest",
       "memory_mb": 2048,
       "nano_cpus": 1500000000,
       "environment": {
         "INGEST_MODE": "async",
         "ENABLE_KAFKA": "true",
-        "DATABASE_URL": "postgresql://postgres@localhost:5432/analytics",
-        "KAFKA_BOOTSTRAP": "localhost:9092",
+        "DATABASE_URL": "postgresql://postgres@{pg_hostname}:5432/analytics",
+        "KAFKA_BOOTSTRAP": "{kafka_hostname}:9092",
         "KAFKA_PARTITIONS": "6",
         "KAFKA_CONSUMERS": "1",
-        "DB_POOL_SIZE": "20",
-        "PG_MAX_CONNECTIONS": "100"
+        "DB_POOL_SIZE": "20"
+      }
+    },
+    "kafka": {
+      "image": "sc/kafka:latest",
+      "memory_mb": 768,
+      "nano_cpus": 500000000,
+      "health_check": "python3 -c \"import socket; s=socket.socket(); s.settimeout(2); s.connect(('localhost',9092)); s.close()\"",
+      "environment": {
+        "KAFKA_ADVERTISED_HOST": "{kafka_hostname}"
+      }
+    },
+    "postgres": {
+      "image": "sc/postgres-urlshortener:latest",
+      "memory_mb": 512,
+      "nano_cpus": 250000000,
+      "health_check": "pg_isready -U postgres -h 127.0.0.1",
+      "environment": {
+        "POSTGRES_HOST_AUTH_METHOD": "trust",
+        "POSTGRES_DB": "analytics",
+        "PG_MAX_CONNECTIONS": "100",
+        "SC_SCENARIO": "stream_proc"
       }
     }
   },
@@ -31,6 +55,6 @@
     "latency_p99_ms_gt": 30,
     "error_rate_pct_lt": 1
   },
-  "fix_action": "Scale consumers back to 6 via POST /control/consumers {\"count\": 6} — each consumer handles one partition, parallel batch writes restore drain rate, lag drops to ~0 within seconds.",
-  "note": "1 consumer must poll all 6 partitions, batch 200 msgs every 0.2s, and serial-write a PG transaction per batch. At high ingest rates the single serial PG path is the bottleneck — 6 consumers provide 6x parallel PG write throughput. The partitions count=6 confirms the topic is provisioned for parallelism; the consumers count=1 shows the under-provisioned drain side."
+  "fix_action": "Scale consumers back to 6 via POST /control/consumers {\"count\": 6} \u2014 each consumer handles one partition, parallel batch writes restore drain rate, lag drops to ~0 within seconds.",
+  "note": "1 consumer must poll all 6 partitions, batch 200 msgs every 0.2s, and serial-write a PG transaction per batch. At high ingest rates the single serial PG path is the bottleneck \u2014 6 consumers provide 6x parallel PG write throughput. The partitions count=6 confirms the topic is provisioned for parallelism; the consumers count=1 shows the under-provisioned drain side."
 }

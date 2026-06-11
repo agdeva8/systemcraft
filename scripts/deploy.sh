@@ -9,12 +9,6 @@ set -euo pipefail
 #   frontend              Deploy systemcraftUI-v3 to Vercel (production)
 #   backend               Deploy systemcraft-api to Fly.io (production)
 #   images                Build + push datastore images to Fly registry
-#   stream-proc-images    Tag + push stream_proc images (no rebuild)
-#   write-scaling-images  Tag + push write_scaling images (no rebuild)
-#   rate-limiting-images  Tag + push rate_limiting images (no rebuild)
-#   fan-out-images        Tag + push fan_out images (no rebuild)
-#   search-images         Tag + push search images (no rebuild)
-#   consistency-images    Tag + push consistency images (no rebuild)
 #   all                   Deploy backend + frontend (production)
 #
 #   staging-backend       Deploy to staging-systemcraft-api (Fly)
@@ -27,28 +21,11 @@ set -euo pipefail
 #   rollback-frontend     Rollback Vercel frontend to previous deploy
 #
 # Flags:
-#   --rebuild-app    Rebuild + push url-shortener-app-latest (DANGER: see IPv6 note).
-#                    Without this flag, deploy_images() pushes only datastore images.
+#   --rebuild-app    (legacy, no-op) `images` now always rebuilds from source —
+#                    every app entrypoint binds uvicorn --host :: (dual-stack),
+#                    so Fly 6PN/k6 connectivity is preserved on rebuild.
 #   --ci             Run in CI mode — skip interactive prompts, use env vars for auth.
 #   --json           Output results as JSON (for CI parsing).
-#
-# ══ IPv6 entrypoint: why --rebuild-app is gated ══
-#
-# The deployed app image (registry.fly.io/systemcraft-api:url-shortener-app-latest)
-# runs uvicorn with `--host ::` (IPv6) so k6 can reach it over Fly's 6PN (private
-# IPv6 network). The source Dockerfile at infra/images/url_shortener/app/Dockerfile
-# currently binds `uvicorn --host 0.0.0.0` (IPv4 only). Rebuilding from source
-# without updating the entrypoint to `--host ::` will:
-#   (a) bind 0.0.0.0 only → k6's raw-IPv6 target becomes unreachable
-#   (b) regress all url_shortener scenarios on Fly
-#
-# Also note: docker buildx builder instances must be configured to listen on IPv6
-# when building from an IPv6-only environment (e.g., a Fly machine). If buildx
-# fails with "connection refused," the builder may need `docker buildx create --use
-# --driver-opt network=host` to share the host's IPv6 stack.
-#
-# Only pass --rebuild-app after verifying the app Dockerfile entrypoint binds :: and
-# the buildx builder is IPv6-capable.
 # ──────────────────────────────────────────────
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
@@ -91,12 +68,6 @@ while [[ $# -gt 0 ]]; do
       echo "  frontend            Deploy systemcraftUI-v3 to Vercel (production)"
       echo "  backend             Deploy systemcraft-api to Fly.io (production)"
       echo "  images                Build + push datastore images to Fly registry"
-      echo "  stream-proc-images    Tag + push stream_proc images (no rebuild)"
-      echo "  write-scaling-images  Tag + push write_scaling images (no rebuild)"
-      echo "  rate-limiting-images  Tag + push rate_limiting images (no rebuild)"
-      echo "  fan-out-images        Tag + push fan_out images (no rebuild)"
-      echo "  search-images         Tag + push search images (no rebuild)"
-      echo "  consistency-images    Tag + push consistency images (no rebuild)"
       echo "  all                   Deploy backend + frontend (production)"
       echo ""
       echo "Staging targets:"
@@ -127,7 +98,7 @@ done
 
 target="${1:-}"
 VALID_TARGETS=(
-  frontend backend images stream-proc-images write-scaling-images rate-limiting-images fan-out-images search-images consistency-images all
+  frontend backend images all
   staging-backend staging-frontend staging-all staging-smoke
   smoke
   rollback-backend rollback-frontend
@@ -260,184 +231,18 @@ deploy_backend() {
 }
 
 deploy_images() {
-  info "Building and pushing Docker images..."
+  info "Building and pushing the per-component image set..."
   cd "$PROJECT_ROOT"
 
-  if ! log_and_run "flyctl auth docker" flyctl auth docker; then
-    die "Docker auth failed"
-  fi
-
-  local images_ok=true
-
-  # ── url-shortener-app-latest rebuild (GATED) ──
-  # The deployed image entrypoint binds uvicorn --host :: for Fly 6PN.
-  # Rebuilding from source (which binds 0.0.0.0) regresses k6 connectivity.
-  # Only rebuild when explicitly opted in with --rebuild-app.
-  #
-  # See the "IPv6 entrypoint" comment block at the top of this file for full details.
-  if $REBUILD_APP; then
-    warn "REBUILD_APP enabled — will rebuild url-shortener-app-latest from source"
-    warn "Verify infra/images/url_shortener/app/entrypoint.sh binds uvicorn --host ::"
-    warn "before deploying to Fly, or k6 will be unable to reach the app over 6PN."
-    log_and_run "url-shortener-app (REBUILD)" docker buildx build \
-      --platform linux/amd64 \
-      -f infra/images/url_shortener/app/Dockerfile \
-      -t registry.fly.io/systemcraft-api:url-shortener-app-latest \
-      --push . || images_ok=false
-  else
-    info "Skipping url-shortener-app-latest rebuild (pass --rebuild-app to include)"
-    info "Only datastore images will be built and pushed."
-  fi
-
-  log_and_run "url-shortener-postgres" docker buildx build \
-    --platform linux/amd64 \
-    -f infra/images/url_shortener/state0_baseline/Dockerfile \
-    -t registry.fly.io/systemcraft-api:url-shortener-postgres-latest \
-    --push . || images_ok=false
-
-  log_and_run "url-shortener-base" docker buildx build \
-    --platform linux/amd64 \
-    -f infra/images/url_shortener/Dockerfile.base \
-    -t registry.fly.io/systemcraft-api:url-shortener-base-latest \
-    --push . 2>/dev/null || true
-
-  if $images_ok; then
+  # All app entrypoints bind uvicorn --host :: (dual-stack), so source rebuilds
+  # are safe for Fly 6PN — the old --rebuild-app gate no longer applies.
+  if log_and_run "push-fly-images" bash scripts/push-fly-images.sh; then
     ok "All images built and pushed"
   else
-    echo -e "${RED}⚠ Some image builds failed — check logs above${NC}"
+    die "Image build/push failed — check logs above"
   fi
 }
 
-# ── stream_proc image push (tag existing local images, no rebuild) ──
-deploy_stream_proc_images() {
-  info "Pushing stream_proc images to Fly registry..."
-  cd "$PROJECT_ROOT"
-
-  if ! log_and_run "flyctl auth docker" flyctl auth docker; then
-    die "Docker auth failed"
-  fi
-
-  local REGISTRY="registry.fly.io/systemcraft-api"
-
-  # Validate local images exist and are linux/amd64
-  local sp_images=(
-    "sc/stream_proc-state0_baseline:latest:stream_proc-state0_baseline-latest"
-    "sc/stream_proc-state1_kafka:latest:stream_proc-state1_kafka-latest"
-    "sc/stream_proc-state2_at_least_once:latest:stream_proc-state2_at_least_once-latest"
-    "sc/stream_proc-state3_consumer_lag:latest:stream_proc-state3_consumer_lag-latest"
-  )
-
-  for entry in "${sp_images[@]}"; do
-    local local_tag remote_suffix arch
-    IFS=":" read -r local_tag _ _ remote_suffix <<< "$entry"
-    local remote_tag="${REGISTRY}:${remote_suffix}"
-    arch="$(docker image inspect "$local_tag" --format '{{.Architecture}}' 2>/dev/null)" || true
-    if [[ "$arch" != "amd64" ]]; then
-      die "$local_tag missing or not amd64 (got: ${arch:-NOT FOUND}) — rebuild via scripts/build-images.sh first"
-    fi
-    log_and_run "tag $local_tag" docker tag "$local_tag" "$remote_tag"
-    log_and_run "push $remote_tag" docker push "$remote_tag"
-  done
-
-  # Remote verification
-  for entry in "${sp_images[@]}"; do
-    local local_tag remote_suffix
-    IFS=":" read -r local_tag _ _ remote_suffix <<< "$entry"
-    local remote_tag="${REGISTRY}:${remote_suffix}"
-    if docker buildx imagetools inspect "$remote_tag" >/dev/null 2>&1; then
-      ok "Verified remote: $remote_tag"
-    else
-      echo -e "${RED}⚠ Remote verification failed: $remote_tag${NC}"
-    fi
-  done
-
-  ok "Stream_proc images pushed"
-}
-
-# ── Generic scenario image push helper ──────────
-# Usage: push_scenario_images <scenario_slug> <app_registry_suffix> <state1> [state2] [state3] [...]
-# Each state entry is "local_tag|remote_suffix"
-push_scenario_images() {
-  local scenario="$1"; shift
-  info "Pushing ${scenario} images to Fly registry..."
-  cd "$PROJECT_ROOT"
-
-  if ! log_and_run "flyctl auth docker" flyctl auth docker; then
-    die "Docker auth failed"
-  fi
-
-  local REGISTRY="registry.fly.io/systemcraft-api"
-  local images_ok=true
-
-  for entry in "$@"; do
-    local local_tag remote_suffix
-    IFS="|" read -r local_tag remote_suffix <<< "$entry"
-    local remote_tag="${REGISTRY}:${remote_suffix}"
-    local arch
-    arch="$(docker image inspect "$local_tag" --format '{{.Architecture}}' 2>/dev/null)" || true
-    if [[ "$arch" != "amd64" ]]; then
-      warn "$local_tag missing or not amd64 (got: ${arch:-NOT FOUND}) — skipping"
-      images_ok=false
-      continue
-    fi
-    log_and_run "tag $local_tag" docker tag "$local_tag" "$remote_tag"
-    log_and_run "push $remote_tag" docker push "$remote_tag"
-    if docker buildx imagetools inspect "$remote_tag" >/dev/null 2>&1; then
-      ok "Verified remote: $remote_tag"
-    else
-      warn "Remote verification failed: $remote_tag"
-      images_ok=false
-    fi
-  done
-
-  if $images_ok; then
-    ok "${scenario} images pushed"
-  else
-    warn "Some ${scenario} image pushes failed — check logs above"
-  fi
-}
-
-# ── Individual scenario image push targets ───────
-
-deploy_write_scaling_images() {
-  push_scenario_images "write_scaling" \
-    "sc/write_scaling-state0_baseline:latest|write_scaling-state0_baseline-latest" \
-    "sc/write_scaling-state1_async_queue:latest|write_scaling-state1_async_queue-latest" \
-    "sc/write_scaling-state2_lsm_compaction:latest|write_scaling-state2_lsm_compaction-latest" \
-    "sc/write_scaling-base:latest|write_scaling-base-latest"
-}
-
-deploy_rate_limiting_images() {
-  push_scenario_images "rate_limiting" \
-    "sc/rate_limiting-state0_baseline:latest|rate_limiting-state0_baseline-latest" \
-    "sc/rate_limiting-state1_token_bucket:latest|rate_limiting-state1_token_bucket-latest" \
-    "sc/rate_limiting-state2_sliding_window:latest|rate_limiting-state2_sliding_window-latest" \
-    "sc/rate_limiting-base:latest|rate_limiting-base-latest"
-}
-
-deploy_fan_out_images() {
-  push_scenario_images "fan_out" \
-    "sc/fan_out-state0_baseline:latest|fan_out-state0_baseline-latest" \
-    "sc/fan_out-state1_fan_out_read:latest|fan_out-state1_fan_out_read-latest" \
-    "sc/fan_out-state2_write_amplification:latest|fan_out-state2_write_amplification-latest" \
-    "sc/fan_out-base:latest|fan_out-base-latest"
-}
-
-deploy_search_images() {
-  push_scenario_images "search" \
-    "sc/search-state0_baseline:latest|search-state0_baseline-latest" \
-    "sc/search-state1_inverted_index:latest|search-state1_inverted_index-latest" \
-    "sc/search-state2_index_refresh_lag:latest|search-state2_index_refresh_lag-latest" \
-    "sc/search-base:latest|search-base-latest"
-}
-
-deploy_consistency_images() {
-  push_scenario_images "consistency" \
-    "sc/consistency-state0_baseline:latest|consistency-state0_baseline-latest" \
-    "sc/consistency-state1_two_phase_commit:latest|consistency-state1_two_phase_commit-latest" \
-    "sc/consistency-state2_saga_pattern:latest|consistency-state2_saga_pattern-latest" \
-    "sc/consistency-base:latest|consistency-base-latest"
-}
 
 # ── staging targets ──────────────────────────────
 
@@ -656,24 +461,6 @@ case "$target" in
     ;;
   images)
     deploy_images
-    ;;
-  stream-proc-images)
-    deploy_stream_proc_images
-    ;;
-  write-scaling-images)
-    deploy_write_scaling_images
-    ;;
-  rate-limiting-images)
-    deploy_rate_limiting_images
-    ;;
-  fan-out-images)
-    deploy_fan_out_images
-    ;;
-  search-images)
-    deploy_search_images
-    ;;
-  consistency-images)
-    deploy_consistency_images
     ;;
   all)
     deploy_backend

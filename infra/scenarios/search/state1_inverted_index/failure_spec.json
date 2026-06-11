@@ -1,24 +1,47 @@
 {
   "state": "state1_inverted_index",
-  "description": "Elasticsearch added with 1s refresh interval. ES inverted index enables fast full-text search via multi_match with BM25 relevance scoring. Postgres only used for job creation and direct lookups. Indexed at startup — all 5000 jobs searchable.",
-  "single_container": true,
+  "description": "Elasticsearch added with 1s refresh interval. ES inverted index enables fast full-text search via multi_match with BM25 relevance scoring. Postgres only used for job creation and direct lookups. Indexed at startup \u2014 all 5000 jobs searchable.",
+  "single_container": false,
   "components": {
-    "running": ["elasticsearch", "postgres", "app"],
+    "running": [
+      "elasticsearch",
+      "postgres",
+      "app"
+    ],
     "addable": [],
     "required_to_advance": []
   },
   "machine_config": {
     "app": {
-      "image": "sc/search-state1_inverted_index:latest",
+      "image": "sc/search-app:latest",
       "memory_mb": 3072,
       "nano_cpus": 2500000000,
       "environment": {
         "SEARCH_MODE": "elasticsearch",
-        "DATABASE_URL": "postgresql://postgres@localhost:5432/analytics",
+        "DATABASE_URL": "postgresql://postgres@{pg_hostname}:5432/analytics",
         "DB_POOL_SIZE": "20",
-        "PG_MAX_CONNECTIONS": "100",
         "ES_REFRESH_INTERVAL": "1s",
-        "ELASTICSEARCH_URL": "http://localhost:9200"
+        "ELASTICSEARCH_URL": "http://{es_hostname}:9200"
+      }
+    },
+    "elasticsearch": {
+      "image": "sc/elasticsearch:latest",
+      "memory_mb": 1024,
+      "nano_cpus": 500000000,
+      "health_check": "curl -sf http://localhost:9200/_cluster/health",
+      "health_check_timeout": 120,
+      "health_check_interval": 2.0
+    },
+    "postgres": {
+      "image": "sc/postgres-urlshortener:latest",
+      "memory_mb": 512,
+      "nano_cpus": 250000000,
+      "health_check": "pg_isready -U postgres -h 127.0.0.1",
+      "environment": {
+        "POSTGRES_HOST_AUTH_METHOD": "trust",
+        "POSTGRES_DB": "analytics",
+        "PG_MAX_CONNECTIONS": "100",
+        "SC_SCENARIO": "search"
       }
     }
   },

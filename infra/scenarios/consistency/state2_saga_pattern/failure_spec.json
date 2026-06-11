@@ -1,23 +1,37 @@
 {
   "state": "state2_saga_pattern",
   "description": "Saga pattern with compensating transactions. Each transfer = two local transactions (debit then credit). 15% of credit steps fail, triggering compensating rollback. Between debit commit and credit completion, total system balance is temporarily inconsistent. saga_log tracks every step for recovery.",
-  "single_container": true,
+  "single_container": false,
   "components": {
-    "running": ["postgres", "app"],
+    "running": [
+      "postgres",
+      "app"
+    ],
     "addable": [],
     "required_to_advance": []
   },
   "machine_config": {
     "app": {
-      "image": "sc/consistency-state2_saga_pattern:latest",
+      "image": "sc/consistency-app:latest",
       "memory_mb": 2048,
       "nano_cpus": 1500000000,
       "environment": {
         "TRANSFER_MODE": "saga",
-        "DATABASE_URL": "postgresql://postgres@localhost:5432/consistency",
+        "DATABASE_URL": "postgresql://postgres@{pg_hostname}:5432/consistency",
         "DB_POOL_SIZE": "30",
-        "SAGA_CREDIT_FAILURE_RATE": "0.15",
-        "PG_MAX_CONNECTIONS": "100"
+        "SAGA_CREDIT_FAILURE_RATE": "0.15"
+      }
+    },
+    "postgres": {
+      "image": "sc/postgres-urlshortener:latest",
+      "memory_mb": 512,
+      "nano_cpus": 250000000,
+      "health_check": "pg_isready -U postgres -h 127.0.0.1",
+      "environment": {
+        "POSTGRES_HOST_AUTH_METHOD": "trust",
+        "POSTGRES_DB": "consistency",
+        "PG_MAX_CONNECTIONS": "100",
+        "SC_SCENARIO": "consistency"
       }
     }
   },
@@ -26,5 +40,5 @@
     "eventual_consistency_gap_gt": 0,
     "saga_in_progress_gt": 0
   },
-  "note": "Saga = sequence of local transactions with compensating rollback. Debit commits immediately → credit step may fail (15% rate) → compensating transaction reverses the debit. Between the two commits, balances are TEMPORARILY inconsistent (eventual_consistency_gap). saga_log provides full audit trail. System always recovers to $100,000 total — but not instantly."
+  "note": "Saga = sequence of local transactions with compensating rollback. Debit commits immediately \u2192 credit step may fail (15% rate) \u2192 compensating transaction reverses the debit. Between the two commits, balances are TEMPORARILY inconsistent (eventual_consistency_gap). saga_log provides full audit trail. System always recovers to $100,000 total \u2014 but not instantly."
 }

@@ -1,33 +1,56 @@
 {
   "state": "state2_lsm_compaction",
-  "description": "LSM-tree write path with simulated compaction I/O spikes. Writes go through commit log → memtable → SSTable flush → periodic compaction. Under sustained write load, compaction triggers cause latency spikes visible as periodic p99 degradation.",
-  "single_container": true,
+  "description": "LSM-tree write path with simulated compaction I/O spikes. Writes go through commit log \u2192 memtable \u2192 SSTable flush \u2192 periodic compaction. Under sustained write load, compaction triggers cause latency spikes visible as periodic p99 degradation.",
+  "single_container": false,
   "components": {
-    "running": ["postgres", "redis", "app"],
+    "running": [
+      "postgres",
+      "redis",
+      "app"
+    ],
     "addable": [],
     "required_to_advance": []
   },
   "machine_config": {
     "app": {
-      "image": "sc/write_scaling-state2_lsm_compaction:latest",
+      "image": "sc/write-scaling-app:latest",
       "memory_mb": 1024,
       "nano_cpus": 1000000000,
       "environment": {
         "WRITE_MODE": "lsm",
         "ENABLE_LSM": "true",
-        "DATABASE_URL": "postgresql://postgres@localhost:5432/pastebin",
-        "REDIS_URL": "redis://localhost:6379",
+        "DATABASE_URL": "postgresql://postgres@{pg_hostname}:5432/pastebin",
+        "REDIS_URL": "redis://{redis_hostname}:6379",
         "DB_POOL_SIZE": "10",
         "DB_MIN_POOL_SIZE": "3",
-        "PG_MAX_CONNECTIONS": "30",
-        "PG_SHARED_BUFFERS": "32MB",
         "CAS_MEMTABLE_FLUSH_SIZE": "1000",
         "CAS_MINOR_COMPACTION_INTERVAL": "5000",
         "CAS_MAJOR_COMPACTION_INTERVAL": "20000",
         "CAS_COMPACTION_IO_DELAY_MS": "200",
         "CAS_MAJOR_COMPACTION_IO_DELAY_MS": "800",
-        "REDIS_MAXMEMORY": "64mb",
         "LOG_SAMPLE_RATE": "1"
+      }
+    },
+    "redis": {
+      "image": "sc/redis:latest",
+      "memory_mb": 256,
+      "nano_cpus": 200000000,
+      "health_check": "redis-cli ping",
+      "environment": {
+        "REDIS_MAXMEMORY": "64mb"
+      }
+    },
+    "postgres": {
+      "image": "sc/postgres-urlshortener:latest",
+      "memory_mb": 512,
+      "nano_cpus": 250000000,
+      "health_check": "pg_isready -U postgres -h 127.0.0.1",
+      "environment": {
+        "POSTGRES_HOST_AUTH_METHOD": "trust",
+        "POSTGRES_DB": "pastebin",
+        "PG_MAX_CONNECTIONS": "30",
+        "PG_SHARED_BUFFERS": "32MB",
+        "SC_SCENARIO": "write_scaling"
       }
     }
   },

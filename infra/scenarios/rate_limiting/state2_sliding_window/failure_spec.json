@@ -1,25 +1,34 @@
 {
   "state": "state2_sliding_window",
-  "description": "Sliding window rate limiting via Redis sorted sets. More accurate than fixed window, but multi-step ZADD+ZREMRANGEBYSCORE+ZCARD is NOT atomic — concurrent instances race and can double-count requests at window boundaries.",
-  "single_container": true,
+  "description": "Sliding window rate limiting via Redis sorted sets. More accurate than fixed window, but multi-step ZADD+ZREMRANGEBYSCORE+ZCARD is NOT atomic \u2014 concurrent instances race and can double-count requests at window boundaries.",
+  "single_container": false,
   "components": {
-    "running": ["redis", "app"],
+    "running": [
+      "redis",
+      "app"
+    ],
     "addable": [],
     "required_to_advance": []
   },
   "machine_config": {
     "app": {
-      "image": "sc/rate_limiting-state2_sliding_window:latest",
+      "image": "sc/rate-limiting-app:latest",
       "memory_mb": 1024,
       "nano_cpus": 1000000000,
       "environment": {
         "RATE_LIMITER": "sliding_window",
-        "REDIS_URL": "redis://localhost:6379",
+        "REDIS_URL": "redis://{redis_hostname}:6379",
         "SLIDING_WINDOW_SIZE": "100",
         "SLIDING_WINDOW_MS": "1000",
         "BACKEND_LATENCY_MS": "10",
         "LOG_SAMPLE_RATE": "200"
       }
+    },
+    "redis": {
+      "image": "sc/redis:latest",
+      "memory_mb": 256,
+      "nano_cpus": 200000000,
+      "health_check": "redis-cli ping"
     }
   },
   "failure_thresholds": {

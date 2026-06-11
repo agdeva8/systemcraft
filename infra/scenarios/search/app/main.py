@@ -80,6 +80,26 @@ async def lifespan(app: FastAPI):
     loop = asyncio.get_running_loop()
     await loop.run_in_executor(None, db.init_pool)
 
+    # Seed job listings to 5000 rows (idempotent — postgres only ships the
+    # 20-row init.sql seed; in the per-component model there is no image-build
+    # preinit phase, so the app tops up the table on first boot)
+    def _seed_jobs():
+        import generate_jobs as gj
+        conn = db._acquire_conn()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT count(*) FROM jobs")
+            count = cur.fetchone()[0]
+            cur.close()
+            gj.generate_jobs(conn, count, gj.TOTAL_JOBS)
+        finally:
+            db._release_conn(conn)
+
+    try:
+        await loop.run_in_executor(None, _seed_jobs)
+    except Exception as exc:
+        log.error("Job seeding failed (continuing): %s", exc)
+
     # Elasticsearch init (background — must not block uvicorn startup)
     async def _es_init():
         if SEARCH_MODE in ("elasticsearch", "elasticsearch_stale"):

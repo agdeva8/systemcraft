@@ -1,9 +1,13 @@
 {
   "state": "state2_thundering_herd",
   "description": "Same components as state1_cache but CACHE_TTL=300 forces all keys to expire at the same moment. At t=4min, 500+ simultaneous Postgres hits spike DB CPU and p99 latency. System recovers as cache rebuilds.",
-  "single_container": true,
+  "single_container": false,
   "components": {
-    "running": ["postgres", "app", "redis"],
+    "running": [
+      "postgres",
+      "app",
+      "redis"
+    ],
     "addable": [],
     "required_to_advance": []
   },

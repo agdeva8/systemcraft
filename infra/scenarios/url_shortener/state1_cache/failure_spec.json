@@ -1,9 +1,13 @@
 {
   "state": "state1_cache",
   "description": "Redis cache-aside added. DB pool shrunk to 5. Cache hit ratio >88% keeps DB load low. Fixed CACHE_TTL=300 will cause all keys to expire simultaneously at t=4min, seeding the thundering herd.",
-  "single_container": true,
+  "single_container": false,
   "components": {
-    "running": ["postgres", "app", "redis"],
+    "running": [
+      "postgres",
+      "app",
+      "redis"
+    ],
     "addable": [],
     "required_to_advance": []
   },
@@ -47,5 +51,5 @@
     "latency_p99_ms_lt": 15,
     "error_rate_pct_eq": 0
   },
-  "note": "Cache working correctly. Fixed TTL=300 seeds thundering herd — all keys expire at once at t=4min."
+  "note": "Cache working correctly. Fixed TTL=300 seeds thundering herd \u2014 all keys expire at once at t=4min."
 }

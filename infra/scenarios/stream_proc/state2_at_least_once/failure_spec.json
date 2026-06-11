@@ -1,28 +1,52 @@
 {
   "state": "state2_at_least_once",
-  "description": "Kafka async produce+consume — consumer deliberately crashes after processing 500 messages BEFORE committing offset. Demonstrates at-least-once delivery: messages replayed → duplicate event_counts. Consumer lag spikes during crash/recovery windows, no permanent message loss.",
-  "single_container": true,
+  "description": "Kafka async produce+consume \u2014 consumer deliberately crashes after processing 500 messages BEFORE committing offset. Demonstrates at-least-once delivery: messages replayed \u2192 duplicate event_counts. Consumer lag spikes during crash/recovery windows, no permanent message loss.",
+  "single_container": false,
   "components": {
-    "running": ["kafka", "postgres", "app"],
+    "running": [
+      "kafka",
+      "postgres",
+      "app"
+    ],
     "addable": [],
     "required_to_advance": []
   },
   "machine_config": {
     "app": {
-      "image": "sc/stream_proc-state2_at_least_once:latest",
+      "image": "sc/stream-proc-app:latest",
       "memory_mb": 2048,
       "nano_cpus": 1500000000,
       "environment": {
         "INGEST_MODE": "async",
         "ENABLE_KAFKA": "true",
-        "DATABASE_URL": "postgresql://postgres@localhost:5432/analytics",
-        "KAFKA_BOOTSTRAP": "localhost:9092",
+        "DATABASE_URL": "postgresql://postgres@{pg_hostname}:5432/analytics",
+        "KAFKA_BOOTSTRAP": "{kafka_hostname}:9092",
         "KAFKA_PARTITIONS": "6",
         "KAFKA_CONSUMERS": "6",
         "DB_POOL_SIZE": "20",
-        "PG_MAX_CONNECTIONS": "100",
         "ENABLE_AT_LEAST_ONCE_DEMO": "true",
         "CONSUMER_CRASH_EVERY_N": "500"
+      }
+    },
+    "kafka": {
+      "image": "sc/kafka:latest",
+      "memory_mb": 768,
+      "nano_cpus": 500000000,
+      "health_check": "python3 -c \"import socket; s=socket.socket(); s.settimeout(2); s.connect(('localhost',9092)); s.close()\"",
+      "environment": {
+        "KAFKA_ADVERTISED_HOST": "{kafka_hostname}"
+      }
+    },
+    "postgres": {
+      "image": "sc/postgres-urlshortener:latest",
+      "memory_mb": 512,
+      "nano_cpus": 250000000,
+      "health_check": "pg_isready -U postgres -h 127.0.0.1",
+      "environment": {
+        "POSTGRES_HOST_AUTH_METHOD": "trust",
+        "POSTGRES_DB": "analytics",
+        "PG_MAX_CONNECTIONS": "100",
+        "SC_SCENARIO": "stream_proc"
       }
     }
   },
@@ -34,5 +58,5 @@
     "latency_p99_ms_lt": 100,
     "error_rate_pct_lt": 5
   },
-  "note": "Consumer crashes BEFORE committing offsets — on restart, uncommitted messages are re-read and written again (at-least-once). Duplicate counts appear in event_counts. Consumer lag is non-zero during crash windows because the group rebalances. Ingest remains fast (p99<100ms) because Kafka absorbs the firehose. The key learning: downstream consumers MUST be idempotent when using at-least-once delivery."
+  "note": "Consumer crashes BEFORE committing offsets \u2014 on restart, uncommitted messages are re-read and written again (at-least-once). Duplicate counts appear in event_counts. Consumer lag is non-zero during crash windows because the group rebalances. Ingest remains fast (p99<100ms) because Kafka absorbs the firehose. The key learning: downstream consumers MUST be idempotent when using at-least-once delivery."
 }

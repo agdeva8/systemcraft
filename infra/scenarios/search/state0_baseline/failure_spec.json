@@ -1,22 +1,55 @@
 {
   "state": "state0_baseline",
-  "description": "Postgres ILIKE full-text search — no Elasticsearch. LIKE with leading wildcards cannot use btree index → full table scan on 5000 rows. Small DB pool (10) exhausts under concurrent searches.",
-  "single_container": true,
+  "description": "Postgres ILIKE full-text search \u2014 no Elasticsearch. LIKE with leading wildcards cannot use btree index \u2192 full table scan on 5000 rows. Small DB pool (10) exhausts under concurrent searches.",
+  "single_container": false,
   "components": {
-    "running": ["postgres", "app"],
-    "addable": ["elasticsearch"],
-    "required_to_advance": ["elasticsearch"]
+    "running": [
+      "postgres",
+      "app"
+    ],
+    "addable": [
+      "elasticsearch"
+    ],
+    "required_to_advance": [
+      "elasticsearch"
+    ]
   },
   "machine_config": {
     "app": {
-      "image": "sc/search-state0_baseline:latest",
+      "image": "sc/search-app:latest",
       "memory_mb": 2048,
       "nano_cpus": 1500000000,
       "environment": {
         "SEARCH_MODE": "postgres",
-        "DATABASE_URL": "postgresql://postgres@localhost:5432/analytics",
-        "DB_POOL_SIZE": "10",
-        "PG_MAX_CONNECTIONS": "30"
+        "DATABASE_URL": "postgresql://postgres@{pg_hostname}:5432/analytics",
+        "DB_POOL_SIZE": "10"
+      }
+    },
+    "elasticsearch": {
+      "image": "sc/elasticsearch:latest",
+      "memory_mb": 1024,
+      "nano_cpus": 500000000,
+      "health_check": "curl -sf http://localhost:9200/_cluster/health",
+      "health_check_timeout": 120,
+      "health_check_interval": 2.0,
+      "advances_to": "state1_inverted_index",
+      "app_env_set": {
+        "SEARCH_MODE": "elasticsearch",
+        "DB_POOL_SIZE": "20",
+        "ES_REFRESH_INTERVAL": "1s",
+        "ELASTICSEARCH_URL": "http://{es_hostname}:9200"
+      }
+    },
+    "postgres": {
+      "image": "sc/postgres-urlshortener:latest",
+      "memory_mb": 512,
+      "nano_cpus": 250000000,
+      "health_check": "pg_isready -U postgres -h 127.0.0.1",
+      "environment": {
+        "POSTGRES_HOST_AUTH_METHOD": "trust",
+        "POSTGRES_DB": "analytics",
+        "PG_MAX_CONNECTIONS": "30",
+        "SC_SCENARIO": "search"
       }
     }
   },
@@ -26,5 +59,5 @@
     "error_rate_pct_gt": 2,
     "search_count_gt": 100
   },
-  "note": "Postgres ILIKE with %keyword% does full table scan. DB pool (10) is the bottleneck — connections are held while scanning 5000-row table. CPU is not the limiter — it's sequential scan contention. The user observes slow search (p99 > 500ms) and pool waiters."
+  "note": "Postgres ILIKE with %keyword% does full table scan. DB pool (10) is the bottleneck \u2014 connections are held while scanning 5000-row table. CPU is not the limiter \u2014 it's sequential scan contention. The user observes slow search (p99 > 500ms) and pool waiters."
 }

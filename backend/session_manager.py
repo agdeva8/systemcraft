@@ -15,6 +15,7 @@ import base64
 import json
 import logging
 import os
+import re
 import time
 from collections import deque
 from datetime import datetime, timedelta
@@ -158,18 +159,22 @@ class SessionManager:
         """Fly 6PN hostnames only apply when the active backend is Fly."""
         return type(self._backend).__name__ == "FlyBackend"
 
+    # Short aliases used in failure_spec env templates → component names
+    _HOSTNAME_ALIASES = {"pg": "postgres", "es": "elasticsearch"}
+
     def _interpolate(self, value: str, session_id: str) -> str:
         value = value.replace("{session_id}", session_id)
         value = value.replace("{session_id8}", session_id[:8])
-        if self._uses_fly_network():
-            session_id8 = session_id[:8]
-            app_name = f"sc-{session_id8}"
-            value = value.replace("{pg_hostname}", f"sc-{session_id8}-postgres.{app_name}.internal")
-            value = value.replace("{redis_hostname}", f"sc-{session_id8}-redis.{app_name}.internal")
-        else:
-            value = value.replace("{pg_hostname}", "localhost")
-            value = value.replace("{redis_hostname}", "localhost")
-        return value
+
+        def _hostname(match: "re.Match[str]") -> str:
+            component = self._HOSTNAME_ALIASES.get(match.group(1), match.group(1))
+            if self._uses_fly_network():
+                app_name = f"sc-{session_id[:8]}"
+                return f"{app_name}-{component}.{app_name}.internal"
+            # Docker bridge network DNS: container alias = component name
+            return component
+
+        return re.sub(r"\{(\w+)_hostname\}", _hostname, value)
 
     def _interpolate_env(self, env: dict, session_id: str) -> dict:
         return {k: self._interpolate(str(v), session_id) for k, v in env.items()}
@@ -205,6 +210,11 @@ class SessionManager:
         raw_env = {**reg_cfg.get("environment", {}), **machine_cfg.get("environment", {})}
         if extra_env:
             raw_env.update(extra_env)
+        if component == "app" and not self._uses_fly_network():
+            # App entrypoints default to `--host ::` (IPv6-only under asyncio,
+            # required for Fly 6PN/k6). Docker's host-port proxy and bridge
+            # neighbours dial IPv4, so bind 0.0.0.0 there instead.
+            raw_env.setdefault("APP_BIND_HOST", "0.0.0.0")
         env = self._interpolate_env(raw_env, session_id)
 
         # No cmd — supervisord manages process lifecycle via init.sh config
@@ -222,7 +232,13 @@ class SessionManager:
                 test = health_cmd
             else:
                 test = ["CMD-SHELL", str(health_cmd)]
-            health_check = HealthCheck(test=test)
+            hc_budget = machine_cfg.get("health_check_timeout") or reg_cfg.get("health_check_timeout", 30)
+            hc_interval = machine_cfg.get("health_check_interval") or reg_cfg.get("health_check_interval", 2.0)
+            health_check = HealthCheck(
+                test=test,
+                interval_seconds=float(hc_interval),
+                retries=max(1, int(float(hc_budget) / float(hc_interval))),
+            )
 
         # No volume mounts — data directories are inside the container,
         # app source is baked into the Docker image
@@ -415,11 +431,14 @@ class SessionManager:
                 components.append(comp_spec)
 
         try:
-            self._emit_boot(session_id, "image", "Building Docker image (if needed)")
             loop = asyncio.get_running_loop()
-            state_image = await loop.run_in_executor(
-                None, self._build_state_image, scenario, state, spec
-            )
+            if spec.get("single_container"):
+                self._emit_boot(session_id, "image", "Building Docker image (if needed)")
+                state_image = await loop.run_in_executor(
+                    None, self._build_state_image, scenario, state, spec
+                )
+            else:
+                state_image = None
 
             def on_progress(step: str, message: str) -> None:
                 self._emit_boot(session_id, step, message)
@@ -581,7 +600,7 @@ class SessionManager:
             info['running_components'].append(component)
         info['addable_components'] = [c for c in info['addable_components'] if c != component]
 
-        # Inject env var into app component
+        # Inject env var into app component (single-key legacy path)
         env_key = reg.get('app_env_key')
         env_template = reg.get('app_env_template', '')
         if env_key and env_template:
@@ -595,8 +614,24 @@ class SessionManager:
             await self._backend.inject_env(self._bid(session_id), 'app', {env_key: env_value})
             logger.info('Injected %s=%s into app for session %s', env_key, env_value, session_id[:8])
 
-        # Advance session state if the component registry specifies a target state
-        advances_to = reg.get('advances_to', '')
+        # Per-scenario machine_config overrides registry for add-component side
+        # effects (registry values are url_shortener/stream_proc defaults)
+        machine_cfg = spec.get('machine_config', {}).get(component, {})
+
+        # Apply multi-key app_env_set (R3 - backend-agnostic side effects)
+        env_set = machine_cfg.get('app_env_set', reg.get('app_env_set'))
+        if env_set:
+            interpolated = self._interpolate_env(env_set, session_id)
+            await self._backend.inject_env(self._bid(session_id), 'app', interpolated)
+            logger.info('Applied app_env_set for %s in session %s: %s',
+                        component, session_id[:8], list(interpolated.keys()))
+
+        # Advance session state if the component specifies a target state
+        # (machine_config key wins even when explicitly null — per-scenario opt-out)
+        if 'advances_to' in machine_cfg:
+            advances_to = machine_cfg['advances_to'] or ''
+        else:
+            advances_to = reg.get('advances_to', '') or ''
         if advances_to and advances_to != info['state']:
             old_state = info['state']
             info['state'] = advances_to
@@ -676,9 +711,22 @@ class SessionManager:
                 info["addable_components"].append(component)
 
         if reg:
+            # Single-key env removal (legacy path)
             env_key = reg.get("app_env_key")
             if env_key:
                 await self._backend.inject_env(self._bid(session_id), "app", {}, env_removals=[env_key])
+
+            # Revert multi-key app_env from registry (R3 - backend-agnostic side effects)
+            env_revert = reg.get("app_env_revert")
+            if env_revert:
+                interpolated = self._interpolate_env(env_revert, session_id)
+                await self._backend.inject_env(self._bid(session_id), "app", interpolated)
+                logger.info("Reverted app_env for %s in session %s: %s",
+                            component, session_id[:8], list(interpolated.keys()))
+
+            env_unset = reg.get("app_env_unset_on_remove")
+            if env_unset:
+                await self._backend.inject_env(self._bid(session_id), "app", {}, env_removals=env_unset)
 
     async def transition_state(self, session_id: str, new_state: str) -> dict:
         """Transition to a new state -- boot-before-destroy, never lose the old state.
@@ -1220,6 +1268,8 @@ class SessionManager:
                 info["k6_running"] = False
                 try:
                     await self._backend.set_k6_vus(self._bid(session_id), 0, "", {})
+                except NotImplementedError:
+                    raise  # Docker path — subprocess k6 below also handles VU=0
                 except Exception as e:
                     logger.warning("set_k6_vus(0) failed: %s", e)
                 return {"ok": True, "actual_vus": 0, "display_vus": 0, "estimated_rps": 0}
@@ -1256,6 +1306,8 @@ class SessionManager:
                     "display_vus": display_vus,
                     "estimated_rps": estimated_rps,
                 }
+            except NotImplementedError:
+                raise  # re-raise to outer handler — use subprocess k6 path
             except Exception as e:
                 logger.error("set_k6_vus failed: %s", e)
                 return {"ok": False, "error": str(e)}

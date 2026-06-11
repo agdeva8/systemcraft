@@ -1,11 +1,18 @@
 {
   "state": "state0_baseline",
-  "description": "Postgres only, no cache. Connection pool exhausts at ~3000 req/s — connections, not CPU, are the bottleneck.",
-  "single_container": true,
+  "description": "Postgres only, no cache. Connection pool exhausts at ~3000 req/s \u2014 connections, not CPU, are the bottleneck.",
+  "single_container": false,
   "components": {
-    "running": ["postgres", "app"],
-    "addable": ["redis"],
-    "required_to_advance": ["redis"]
+    "running": [
+      "postgres",
+      "app"
+    ],
+    "addable": [
+      "redis"
+    ],
+    "required_to_advance": [
+      "redis"
+    ]
   },
   "machine_config": {
     "postgres": {
@@ -29,6 +36,12 @@
         "DB_MAX_OVERFLOW": "0",
         "ENABLE_REDIS": "false"
       }
+    },
+    "redis": {
+      "image": "sc/redis:latest",
+      "memory_mb": 256,
+      "nano_cpus": 200000000,
+      "health_check": "redis-cli ping"
     }
   },
   "failure_thresholds": {

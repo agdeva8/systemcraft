@@ -5,6 +5,7 @@ partition creation, and member→partition assignment.
 Uses confluent_kafka AdminClient + Consumer (metadata only).
 """
 import logging
+import os
 
 from confluent_kafka import Consumer, KafkaException
 from confluent_kafka.admin import AdminClient, NewPartitions
@@ -13,7 +14,7 @@ from confluent_kafka import TopicPartition
 
 log = logging.getLogger("stream_proc")
 
-KAFKA_BOOTSTRAP = "localhost:9092"
+KAFKA_BOOTSTRAP = os.getenv("KAFKA_BOOTSTRAP", "localhost:9092")
 
 
 def _make_admin() -> AdminClient:

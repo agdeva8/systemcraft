@@ -1,29 +1,50 @@
 {
   "state": "state2_write_amplification",
-  "description": "Hybrid fan-out with eventual consistency tradeoffs. Fan-out on write to both PostgreSQL feed_entries and Redis feed cache. Redis cached feeds have FEED_CACHE_TTL=30s — followers see stale data for up to 30s after a post. When cache expires, reads fall back to PG (fan-out-on-read), creating a read spike. Write amplification still present but reads are fast from cache.",
-  "single_container": true,
+  "description": "Hybrid fan-out with eventual consistency tradeoffs. Fan-out on write to both PostgreSQL feed_entries and Redis feed cache. Redis cached feeds have FEED_CACHE_TTL=30s \u2014 followers see stale data for up to 30s after a post. When cache expires, reads fall back to PG (fan-out-on-read), creating a read spike. Write amplification still present but reads are fast from cache.",
+  "single_container": false,
   "components": {
-    "running": ["redis", "postgres", "app"],
+    "running": [
+      "redis",
+      "postgres",
+      "app"
+    ],
     "addable": [],
     "required_to_advance": []
   },
   "machine_config": {
     "app": {
-      "image": "sc/fan_out-state2_write_amplification:latest",
+      "image": "sc/fan-out-app:latest",
       "memory_mb": 2048,
       "nano_cpus": 1500000000,
       "environment": {
         "FANOUT_MODE": "hybrid",
         "ENABLE_REDIS": "true",
-        "REDIS_URL": "redis://localhost:6379/0",
-        "DATABASE_URL": "postgresql://postgres:postgres@localhost:5432/fanout",
+        "REDIS_URL": "redis://{redis_hostname}:6379/0",
+        "DATABASE_URL": "postgresql://postgres:postgres@{pg_hostname}:5432/fanout",
         "DB_POOL_SIZE": "20",
         "DB_MIN_POOL_SIZE": "10",
-        "PG_MAX_CONNECTIONS": "60",
         "FANOUT_HOLD_DELAY_MS": "10",
         "FEED_READ_DELAY_MS": "0",
         "FEED_CACHE_TTL": "30"
       }
+    },
+    "postgres": {
+      "image": "sc/postgres-urlshortener:latest",
+      "memory_mb": 512,
+      "nano_cpus": 250000000,
+      "health_check": "pg_isready -U postgres -h 127.0.0.1",
+      "environment": {
+        "POSTGRES_HOST_AUTH_METHOD": "trust",
+        "POSTGRES_DB": "fanout",
+        "PG_MAX_CONNECTIONS": "60",
+        "SC_SCENARIO": "fan_out"
+      }
+    },
+    "redis": {
+      "image": "sc/redis:latest",
+      "memory_mb": 256,
+      "nano_cpus": 200000000,
+      "health_check": "redis-cli ping"
     }
   },
   "failure_thresholds": {

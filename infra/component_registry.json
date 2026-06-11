@@ -18,14 +18,31 @@
     "health_check": "redis-cli ping"
   },
   "kafka": {
-    "image": "sc/stream_proc-base:latest",
-    "_note": "Advisory — single-container mode uses app image limits",
+    "image": "sc/kafka:latest",
+    "_comment": "Standalone Kafka 3.7.1 KRaft image from infra/images/kafka/Dockerfile",
     "memory_mb": 768,
     "nano_cpus": 500000000,
     "advances_to": "state1_kafka",
     "health_check": "python3 -c \"import socket; s=socket.socket(); s.settimeout(2); s.connect(('localhost',9092)); s.close()\"",
     "health_check_timeout": 120,
-    "health_check_interval": 2.0
+    "health_check_interval": 2.0,
+    "app_env_set": {
+      "INGEST_MODE": "async",
+      "ENABLE_KAFKA": "true",
+      "KAFKA_PARTITIONS": "6",
+      "KAFKA_CONSUMERS": "6",
+      "DB_POOL_SIZE": "20",
+      "KAFKA_BOOTSTRAP": "{kafka_hostname}:9092"
+    },
+    "app_env_unset_on_remove": [
+      "KAFKA_PARTITIONS",
+      "KAFKA_CONSUMERS"
+    ],
+    "app_env_revert": {
+      "INGEST_MODE": "sync",
+      "ENABLE_KAFKA": "false",
+      "DB_POOL_SIZE": "5"
+    }
   },
   "app": {
     "image": "sc/url-shortener-app:latest",
@@ -33,7 +50,7 @@
     "nano_cpus": 500000000
   },
   "pastebin_app": {
-    "image": "sc/write_scaling-base:latest",
+    "image": "sc/write-scaling-app:latest",
     "memory_mb": 1024,
     "nano_cpus": 1000000000,
     "advances_to": null,
@@ -42,8 +59,8 @@
     "health_check_interval": 1.5
   },
   "cassandra": {
-    "image": "sc/write_scaling-base:latest",
-    "_note": "Simulated LSM tree compaction I/O spikes — not a real Cassandra instance. Managed within the app container.",
+    "image": "sc/write-scaling-app:latest",
+    "_note": "Simulated LSM tree compaction I/O spikes \u2014 not a real Cassandra instance. Managed within the app container.",
     "memory_mb": 512,
     "nano_cpus": 500000000,
     "advances_to": null,
@@ -52,17 +69,17 @@
     "health_check_interval": 2.0
   },
   "elasticsearch": {
-    "image": "sc/search-base:latest",
-    "_note": "Simulated inverted index / BM25 scoring — not a real Elasticsearch instance. Managed within the app container.",
-    "memory_mb": 768,
+    "image": "sc/elasticsearch:latest",
+    "_comment": "Real Elasticsearch 8.17.4 single-node from infra/images/elasticsearch/Dockerfile",
+    "memory_mb": 1024,
     "nano_cpus": 500000000,
     "advances_to": null,
-    "health_check": "curl -sf http://localhost:8080/health",
-    "health_check_timeout": 30,
+    "health_check": "curl -sf http://localhost:9200/_cluster/health",
+    "health_check_timeout": 120,
     "health_check_interval": 2.0
   },
   "fan_out_app": {
-    "image": "sc/fan_out-base:latest",
+    "image": "sc/fan-out-app:latest",
     "memory_mb": 512,
     "nano_cpus": 500000000,
     "advances_to": null,
@@ -71,7 +88,7 @@
     "health_check_interval": 1.5
   },
   "rate_limiting_app": {
-    "image": "sc/rate_limiting-base:latest",
+    "image": "sc/rate-limiting-app:latest",
     "memory_mb": 512,
     "nano_cpus": 500000000,
     "advances_to": null,
@@ -80,7 +97,7 @@
     "health_check_interval": 1.5
   },
   "search_app": {
-    "image": "sc/search-base:latest",
+    "image": "sc/search-app:latest",
     "memory_mb": 1024,
     "nano_cpus": 1000000000,
     "advances_to": null,
@@ -89,7 +106,7 @@
     "health_check_interval": 1.5
   },
   "consistency_app": {
-    "image": "sc/consistency-base:latest",
+    "image": "sc/consistency-app:latest",
     "memory_mb": 512,
     "nano_cpus": 500000000,
     "advances_to": null,
@@ -108,7 +125,7 @@
   },
   "s3": {
     "image": "sc/blob_store-base:latest",
-    "_note": "LocalStack S3 emulation — managed within the blob_store app container.",
+    "_note": "LocalStack S3 emulation \u2014 managed within the blob_store app container.",
     "memory_mb": 512,
     "nano_cpus": 500000000,
     "advances_to": null,

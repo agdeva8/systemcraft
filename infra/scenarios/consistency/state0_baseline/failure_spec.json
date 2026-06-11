@@ -1,23 +1,37 @@
 {
   "state": "state0_baseline",
-  "description": "No transaction wrapping — separate auto-committed UPDATEs for debit and credit. Race window (15ms) between debit commit and credit commit enables double-spend under concurrent transfers. System balance drifts below $100,000.",
-  "single_container": true,
+  "description": "No transaction wrapping \u2014 separate auto-committed UPDATEs for debit and credit. Race window (15ms) between debit commit and credit commit enables double-spend under concurrent transfers. System balance drifts below $100,000.",
+  "single_container": false,
   "components": {
-    "running": ["postgres", "app"],
+    "running": [
+      "postgres",
+      "app"
+    ],
     "addable": [],
     "required_to_advance": []
   },
   "machine_config": {
     "app": {
-      "image": "sc/consistency-state0_baseline:latest",
+      "image": "sc/consistency-app:latest",
       "memory_mb": 2048,
       "nano_cpus": 1500000000,
       "environment": {
         "TRANSFER_MODE": "no_txn",
-        "DATABASE_URL": "postgresql://postgres@localhost:5432/consistency",
+        "DATABASE_URL": "postgresql://postgres@{pg_hostname}:5432/consistency",
         "DB_POOL_SIZE": "20",
-        "RACE_WINDOW_MS": "15",
-        "PG_MAX_CONNECTIONS": "100"
+        "RACE_WINDOW_MS": "15"
+      }
+    },
+    "postgres": {
+      "image": "sc/postgres-urlshortener:latest",
+      "memory_mb": 512,
+      "nano_cpus": 250000000,
+      "health_check": "pg_isready -U postgres -h 127.0.0.1",
+      "environment": {
+        "POSTGRES_HOST_AUTH_METHOD": "trust",
+        "POSTGRES_DB": "consistency",
+        "PG_MAX_CONNECTIONS": "100",
+        "SC_SCENARIO": "consistency"
       }
     }
   },
@@ -26,5 +40,5 @@
     "consistency_gap_gt": 0,
     "error_rate_pct_gt": 0
   },
-  "note": "Each transfer: SELECT balance → UPDATE debit (auto-commit) → [15ms race window] → UPDATE credit (auto-commit). Concurrent transfers on same account can both read the stale balance before either debit commits. Credit failures after debit commit = permanent money loss. Total system balance drifts from $100,000."
+  "note": "Each transfer: SELECT balance \u2192 UPDATE debit (auto-commit) \u2192 [15ms race window] \u2192 UPDATE credit (auto-commit). Concurrent transfers on same account can both read the stale balance before either debit commits. Credit failures after debit commit = permanent money loss. Total system balance drifts from $100,000."
 }

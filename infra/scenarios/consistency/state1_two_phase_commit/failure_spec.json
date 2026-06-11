@@ -1,25 +1,39 @@
 {
   "state": "state1_two_phase_commit",
   "description": "Two-phase commit (PREPARE TRANSACTION + COMMIT PREPARED) ensures atomic transfers. Row-level locks held from UPDATE through COMMIT PREPARED. Under high contention on the same 4 hot accounts, lock serialization causes p99 latency to spike above 500ms as transfers queue behind row locks.",
-  "single_container": true,
+  "single_container": false,
   "components": {
-    "running": ["postgres", "app"],
+    "running": [
+      "postgres",
+      "app"
+    ],
     "addable": [],
     "required_to_advance": []
   },
   "machine_config": {
     "app": {
-      "image": "sc/consistency-state1_two_phase_commit:latest",
+      "image": "sc/consistency-app:latest",
       "memory_mb": 2048,
       "nano_cpus": 1500000000,
       "environment": {
         "TRANSFER_MODE": "2pc",
-        "DATABASE_URL": "postgresql://postgres@localhost:5432/consistency",
+        "DATABASE_URL": "postgresql://postgres@{pg_hostname}:5432/consistency",
         "DB_POOL_SIZE": "40",
         "TWO_PC_HOLD_MS": "100",
+        "HOT_ACCOUNTS": "account_A,account_B,account_C,account_D"
+      }
+    },
+    "postgres": {
+      "image": "sc/postgres-urlshortener:latest",
+      "memory_mb": 512,
+      "nano_cpus": 250000000,
+      "health_check": "pg_isready -U postgres -h 127.0.0.1",
+      "environment": {
+        "POSTGRES_HOST_AUTH_METHOD": "trust",
+        "POSTGRES_DB": "consistency",
         "PG_MAX_CONNECTIONS": "100",
         "PG_MAX_PREPARED_TXNS": "50",
-        "HOT_ACCOUNTS": "account_A,account_B,account_C,account_D"
+        "SC_SCENARIO": "consistency"
       }
     }
   },
@@ -28,5 +42,5 @@
     "lock_wait_ms_avg_gt": 20,
     "latency_p99_ms_gt": 400
   },
-  "note": "2PC guarantees atomicity (no double-spends) but at the cost of lock contention. PREPARE TRANSACTION writes durable state; COMMIT PREPARED releases locks. With 70% of transfers hitting 4 hot accounts and 100ms coordinator hold, row locks serialize concurrent access — transfers on the same account pair queue up, pushing p99 beyond 400ms."
+  "note": "2PC guarantees atomicity (no double-spends) but at the cost of lock contention. PREPARE TRANSACTION writes durable state; COMMIT PREPARED releases locks. With 70% of transfers hitting 4 hot accounts and 100ms coordinator hold, row locks serialize concurrent access \u2014 transfers on the same account pair queue up, pushing p99 beyond 400ms."
 }

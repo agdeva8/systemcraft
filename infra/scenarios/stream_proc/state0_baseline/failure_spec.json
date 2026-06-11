@@ -1,23 +1,50 @@
 {
   "state": "state0_baseline",
-  "description": "Sync writes to Postgres — no Kafka. Small DB pool (5) exhausts under concurrent ingest → connection queueing, high latency, errors.",
-  "single_container": true,
+  "description": "Sync writes to Postgres \u2014 no Kafka. Small DB pool (5) exhausts under concurrent ingest \u2192 connection queueing, high latency, errors.",
+  "single_container": false,
   "components": {
-    "running": ["postgres", "app"],
-    "addable": ["kafka"],
-    "required_to_advance": ["kafka"]
+    "running": [
+      "postgres",
+      "app"
+    ],
+    "addable": [
+      "kafka"
+    ],
+    "required_to_advance": [
+      "kafka"
+    ]
   },
   "machine_config": {
     "app": {
-      "image": "sc/stream_proc-state0_baseline:latest",
+      "image": "sc/stream-proc-app:latest",
       "memory_mb": 2048,
       "nano_cpus": 1500000000,
       "environment": {
         "INGEST_MODE": "sync",
         "ENABLE_KAFKA": "false",
-        "DATABASE_URL": "postgresql://postgres@localhost:5432/analytics",
-        "DB_POOL_SIZE": "5",
-        "PG_MAX_CONNECTIONS": "20"
+        "DATABASE_URL": "postgresql://postgres@{pg_hostname}:5432/analytics",
+        "DB_POOL_SIZE": "5"
+      }
+    },
+    "kafka": {
+      "image": "sc/kafka:latest",
+      "memory_mb": 768,
+      "nano_cpus": 500000000,
+      "health_check": "python3 -c \"import socket; s=socket.socket(); s.settimeout(2); s.connect(('localhost',9092)); s.close()\"",
+      "environment": {
+        "KAFKA_ADVERTISED_HOST": "{kafka_hostname}"
+      }
+    },
+    "postgres": {
+      "image": "sc/postgres-urlshortener:latest",
+      "memory_mb": 512,
+      "nano_cpus": 250000000,
+      "health_check": "pg_isready -U postgres -h 127.0.0.1",
+      "environment": {
+        "POSTGRES_HOST_AUTH_METHOD": "trust",
+        "POSTGRES_DB": "analytics",
+        "PG_MAX_CONNECTIONS": "20",
+        "SC_SCENARIO": "stream_proc"
       }
     }
   },
@@ -26,5 +53,5 @@
     "latency_p99_ms_gt": 500,
     "error_rate_pct_gt": 2
   },
-  "note": "DB connection pool is the bottleneck — 5 connections exhaust quickly under concurrent sync writes. Postgres CPU is not the limiter."
+  "note": "DB connection pool is the bottleneck \u2014 5 connections exhaust quickly under concurrent sync writes. Postgres CPU is not the limiter."
 }

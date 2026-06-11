@@ -115,6 +115,9 @@ _SCENARIO_DB_MAP = {
     "url_shortener": "urlshortener",
     "stream_proc": "analytics",
     "consistency": "consistency",
+    "write_scaling": "pastebin",
+    "fan_out": "fanout",
+    "search": "analytics",
 }
 
 

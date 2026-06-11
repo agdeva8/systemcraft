@@ -260,7 +260,7 @@ async def test_fetch_app_metrics_falls_back_to_curl():
 
     # httpx will fail (no server), so it tries curl via exec
     async def _side(sid, comp, cmd, tty=False):
-        if comp == "session" and cmd and "curl" in " ".join(cmd):
+        if comp == "app" and cmd and "curl" in " ".join(cmd):
             return MockExecHandle("# HELP http_request_latency_seconds\nhttp_request_latency_seconds 0.05\n")
         return MockExecHandle("")
 
@@ -279,7 +279,7 @@ async def test_fetch_app_metrics_returns_none_when_all_fail():
 
     # exec returns text without "http_request" → treated as failure
     async def _side(sid, comp, cmd, tty=False):
-        if comp == "session":
+        if comp == "app":
             return MockExecHandle("this is not metrics text\n")
         return MockExecHandle("")
 
@@ -754,7 +754,7 @@ def test_parse_kafka_consumer_groups_unknown_group():
 def test_parse_kafka_consumer_groups_not_available_text():
     result = parse_kafka_consumer_groups("Connection to node -1 (localhost:9092) could not be established.")
     assert result["available"] is False
-    assert "not available" in result["error"].lower() or "can't connect" in result["error"].lower() or "not ready" in result["error"].lower()
+    assert "not available" in result["error"].lower() or "can't connect" in result["error"].lower() or "not ready" in result["error"].lower() or "could not" in result["error"].lower()
 
 
 # ── Existing stream_proc _parse_prometheus tests (preserved) ─────────────────────
