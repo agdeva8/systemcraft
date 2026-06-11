@@ -115,7 +115,7 @@
     "health_check_interval": 1.5
   },
   "blob_store_app": {
-    "image": "sc/blob_store-base:latest",
+    "image": "sc/blob-store-app:latest",
     "memory_mb": 768,
     "nano_cpus": 1000000000,
     "advances_to": null,
@@ -124,13 +124,13 @@
     "health_check_interval": 1.5
   },
   "s3": {
-    "image": "sc/blob_store-base:latest",
-    "_note": "LocalStack S3 emulation \u2014 managed within the blob_store app container.",
+    "image": "sc/localstack:latest",
+    "_note": "LocalStack S3 emulation \u2014 standalone container. Builds from infra/images/localstack/Dockerfile.",
     "memory_mb": 512,
     "nano_cpus": 500000000,
     "advances_to": null,
     "health_check": "curl -sf http://localhost:4566/_localstack/health",
-    "health_check_timeout": 30,
+    "health_check_timeout": 90,
     "health_check_interval": 2.0
   }
 }

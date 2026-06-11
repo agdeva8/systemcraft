@@ -31,6 +31,7 @@ build_image "sc/postgres-urlshortener"  "sc/postgres-urlshortener:latest"  "infr
 build_image "sc/redis"                  "sc/redis:latest"                  "infra/images/redis/Dockerfile"
 build_image "sc/kafka"                  "sc/kafka:latest"                  "infra/images/kafka/Dockerfile"
 build_image "sc/elasticsearch"          "sc/elasticsearch:latest"          "infra/images/elasticsearch/Dockerfile"
+build_image "sc/localstack"             "sc/localstack:latest"             "infra/images/localstack/Dockerfile"
 
 echo ""
 echo "=== Phase 2: Per-Component App Images ==="

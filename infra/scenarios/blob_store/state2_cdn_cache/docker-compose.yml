@@ -1,0 +1,68 @@
+version: "3.9"
+
+# ── State 2: CDN Cache Layer ───────────────────────────────────────────────
+# App redirects downloads to CDN endpoint with cache-control headers.
+# Uploads still use presigned URLs. App transfers zero blob bytes.
+#
+# Boot: docker compose -p sc-test -f infra/scenarios/blob_store/state2_cdn_cache/docker-compose.yml up -d
+# Test: curl "http://localhost:8080/generate-upload-url?filename=test.bin&content_type=application/octet-stream"
+#       curl "http://localhost:8080/download/some-key/test.bin"  # returns CDN redirect JSON
+#       k6 run infra/scenarios/blob_store/state2_cdn_cache/k6_script.js
+# Tear: docker compose -p sc-test -f infra/scenarios/blob_store/state2_cdn_cache/docker-compose.yml down -v
+
+services:
+  app:
+    image: sc/blob-store-app:latest
+    container_name: sc-test-app
+    hostname: app
+    ports:
+      - "8080:8080"
+    environment:
+      - UPLOAD_MODE=cdn
+      - DATABASE_URL=postgresql://postgres@postgres:5432/blobstore
+      - S3_ENDPOINT=http://s3:4566
+      - CDN_BASE_URL=http://s3:4566/blobs
+      - DB_POOL_SIZE=20
+      - CDN_CACHE_TTL=300
+    cap_add:
+      - SYS_PTRACE
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 30s
+    restart: unless-stopped
+
+  postgres:
+    image: sc/postgres-urlshortener:latest
+    container_name: sc-test-postgres
+    hostname: postgres
+    environment:
+      - POSTGRES_HOST_AUTH_METHOD=trust
+      - POSTGRES_DB=blobstore
+      - PG_MAX_CONNECTIONS=100
+      - SC_SCENARIO=blob_store
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -h 127.0.0.1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+  s3:
+    image: sc/localstack:latest
+    container_name: sc-test-s3
+    hostname: s3
+    environment:
+      - SERVICES=s3
+      - PERSISTENCE=0
+      - LS_LOG=warn
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:4566/_localstack/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    restart: unless-stopped

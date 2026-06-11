@@ -1,0 +1,56 @@
+{
+  "state": "state0_baseline",
+  "description": "Direct upload: app buffers entire file in memory → uploads to S3. Memory-constrained app (256MB) saturates under concurrent upload load — OOM risk, high latency, errors.",
+  "single_container": false,
+  "components": {
+    "running": [
+      "s3",
+      "postgres",
+      "app"
+    ],
+    "addable": [],
+    "required_to_advance": []
+  },
+  "machine_config": {
+    "app": {
+      "image": "sc/blob-store-app:latest",
+      "memory_mb": 256,
+      "nano_cpus": 300000000,
+      "environment": {
+        "UPLOAD_MODE": "direct",
+        "DATABASE_URL": "postgresql://postgres@{pg_hostname}:5432/blobstore",
+        "S3_ENDPOINT": "http://{s3_hostname}:4566",
+        "DB_POOL_SIZE": "5",
+        "MAX_UPLOAD_SIZE_MB": "10",
+        "MEMORY_OOM_THRESHOLD_MB": "80",
+        "SIMULATE_UPLOAD_DELAY_MS": "50"
+      }
+    },
+    "s3": {
+      "image": "sc/localstack:latest",
+      "memory_mb": 512,
+      "nano_cpus": 500000000,
+      "health_check": "curl -sf http://localhost:4566/_localstack/health",
+      "health_check_timeout": 90,
+      "health_check_interval": 2.0
+    },
+    "postgres": {
+      "image": "sc/postgres-urlshortener:latest",
+      "memory_mb": 512,
+      "nano_cpus": 250000000,
+      "health_check": "pg_isready -U postgres -h 127.0.0.1",
+      "environment": {
+        "POSTGRES_HOST_AUTH_METHOD": "trust",
+        "POSTGRES_DB": "blobstore",
+        "PG_MAX_CONNECTIONS": "20",
+        "SC_SCENARIO": "blob_store"
+      }
+    }
+  },
+  "failure_thresholds": {
+    "error_rate_pct_gt": 5,
+    "mem_usage_mb_gt": 120,
+    "upload_count_gt": 20
+  },
+  "note": "App buffers entire upload in memory before writing to S3. With 256MB RAM and concurrent 5MB uploads, memory pressure triggers OOM warnings, pool exhaustion (5 connections), and errors. The fix: switch to UPLOAD_MODE=presigned so clients upload directly to S3."
+}

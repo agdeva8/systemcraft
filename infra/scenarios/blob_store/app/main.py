@@ -109,20 +109,34 @@ async def lifespan(app: FastAPI):
 
     import asyncio
     loop = asyncio.get_running_loop()
-    await loop.run_in_executor(None, db.init_pool)
 
-    # Ensure S3 bucket exists (retry until LocalStack is ready)
-    for attempt in range(30):
-        try:
-            ensure_bucket()
-            break
-        except Exception as e:
-            log.info("Waiting for S3 (LocalStack)... attempt %d/30: %s", attempt + 1, e)
-            time.sleep(1)
+    # Start DB pool init in background — do NOT block startup
+    db_init_task = loop.run_in_executor(None, db.init_pool)
+
+    # Start S3 warmup in background (non-blocking)
+    async def _warmup_s3():
+        for attempt in range(30):
+            try:
+                ensure_bucket()
+                log.info("S3 bucket '%s' ready", S3_BUCKET)
+                return
+            except Exception as e:
+                log.info("Waiting for S3 (LocalStack)... attempt %d/30: %s", attempt + 1, e)
+                await asyncio.sleep(1)
+        log.warning("S3 bucket warmup failed after 30 attempts")
+
+    s3_task = asyncio.create_task(_warmup_s3())
 
     log.info("=== Ready to serve ===")
     yield
+
+    # Cleanup
     log.info("Shutting down — closing pool")
+    s3_task.cancel()
+    try:
+        await db_init_task
+    except Exception:
+        pass
     db.close_pool()
 
 

@@ -188,8 +188,7 @@ SCENARIO_TOPOLOGY = {
         "state2_write_amplification": {"base": ["app", "postgres", "redis"], "addable": []},
     },
     "blob_store": {
-        "state0_baseline": {"base": ["app", "postgres"],
-                            "addable": [{"id": "s3", "name": "S3", "port": ":4566", "addsState": "state1_presigned_url", "fixLabel": "Add S3 storage", "role": "store"}]},
+        "state0_baseline": {"base": ["app", "postgres", "s3"], "addable": []},
         "state1_presigned_url": {"base": ["app", "postgres", "s3"], "addable": []},
         "state2_cdn_cache": {"base": ["app", "postgres", "s3"], "addable": []},
     },

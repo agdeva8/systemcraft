@@ -14,6 +14,7 @@ COPY infra/scenarios/fan_out/app/init.sql /sc-init/fan_out.sql
 COPY infra/scenarios/search/app/init.sql /sc-init/search.sql
 COPY infra/scenarios/stream_proc/app/init.sql /sc-init/stream_proc.sql
 COPY infra/scenarios/consistency/app/init.sql /sc-init/consistency.sql
+COPY infra/scenarios/blob_store/app/init.sql /sc-init/blob_store.sql
 
 COPY infra/images/postgres/entrypoint.sh /sc-entrypoint.sh
 

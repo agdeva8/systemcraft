@@ -28,6 +28,7 @@ build_push "postgres-urlshortener" "infra/images/postgres/Dockerfile"
 build_push "redis"                 "infra/images/redis/Dockerfile"
 build_push "kafka"                 "infra/images/kafka/Dockerfile"
 build_push "elasticsearch"         "infra/images/elasticsearch/Dockerfile"
+build_push "localstack"             "infra/images/localstack/Dockerfile"
 
 # Per-scenario app images (sc/<scenario-dash>-app:latest)
 for app_dockerfile in infra/images/*/app/Dockerfile; do

@@ -1,0 +1,54 @@
+{
+  "state": "state1_presigned_url",
+  "description": "Presigned URLs: app generates time-limited S3 PUT URLs. Clients upload directly to S3 — app never touches blob bytes. No memory pressure, no pool exhaustion.",
+  "single_container": false,
+  "components": {
+    "running": [
+      "s3",
+      "postgres",
+      "app"
+    ],
+    "addable": [],
+    "required_to_advance": []
+  },
+  "machine_config": {
+    "app": {
+      "image": "sc/blob-store-app:latest",
+      "memory_mb": 512,
+      "nano_cpus": 500000000,
+      "environment": {
+        "UPLOAD_MODE": "presigned",
+        "DATABASE_URL": "postgresql://postgres@{pg_hostname}:5432/blobstore",
+        "S3_ENDPOINT": "http://{s3_hostname}:4566",
+        "DB_POOL_SIZE": "20",
+        "PRESIGNED_URL_EXPIRY": "3600"
+      }
+    },
+    "s3": {
+      "image": "sc/localstack:latest",
+      "memory_mb": 512,
+      "nano_cpus": 500000000,
+      "health_check": "curl -sf http://localhost:4566/_localstack/health",
+      "health_check_timeout": 90,
+      "health_check_interval": 2.0
+    },
+    "postgres": {
+      "image": "sc/postgres-urlshortener:latest",
+      "memory_mb": 512,
+      "nano_cpus": 250000000,
+      "health_check": "pg_isready -U postgres -h 127.0.0.1",
+      "environment": {
+        "POSTGRES_HOST_AUTH_METHOD": "trust",
+        "POSTGRES_DB": "blobstore",
+        "PG_MAX_CONNECTIONS": "100",
+        "SC_SCENARIO": "blob_store"
+      }
+    }
+  },
+  "failure_thresholds": {
+    "latency_p99_ms_lt": 100,
+    "error_rate_pct_eq": 0,
+    "presigned_urls_generated_gt": 0
+  },
+  "note": "Presigned URLs decouple upload throughput from app memory. The app generates a short-lived S3 PUT URL (1hr expiry), the client uploads directly to S3. App CPU/memory usage stays flat regardless of file size or concurrency. Downloads also redirect via presigned GET URLs."
+}
