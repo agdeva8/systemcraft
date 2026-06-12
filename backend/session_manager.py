@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import time
+import uuid
 from collections import deque
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -750,7 +751,12 @@ class SessionManager:
 
         new_spec = _load_json(spec_path)
         t0 = time.time()
-        temp_sid = f"{session_id}_next"
+        # Must differ from session_id within the first 8 chars: FlyBackend derives
+        # app/machine names from sid[:8], so "{session_id}_next" would collide with
+        # the still-running old state (409 unique machine name violation). A fresh
+        # uuid also keeps chained transitions from reusing the previous temp id.
+        temp_sid = f"{uuid.uuid4().hex}_next"
+        info["transition_temp_sid"] = temp_sid
 
         # ---- save old k6 state -------------------------------------------------
         prev_display_vus = info.get("display_vus", 0)
@@ -810,6 +816,7 @@ class SessionManager:
             )
 
             # ---- restore old state -----------------------------------------------
+            info.pop("transition_temp_sid", None)
             self.start_log_stream(session_id)
             if prev_display_vus > 0:
                 await self.start_traffic(session_id, prev_display_vus)
@@ -836,6 +843,7 @@ class SessionManager:
 
         # Transfer relevant data from temp tracking to the real session entry
         self._sessions.pop(temp_sid, None)
+        info.pop("transition_temp_sid", None)
         info.update({
             "state": new_state,
             "running": True,
@@ -916,11 +924,23 @@ class SessionManager:
 
         # Resolve actual backend id and clean up any temp tracking from transition
         backend_sid = self._backend_ids.pop(session_id, session_id)
-        # Also clean up any leftover temp-session tracking
-        temp_sid = f"{session_id}_next"
-        self._sessions.pop(temp_sid, None)
-        self._cleanup_boot_stream(temp_sid)
-        self.stop_log_stream(temp_sid)
+        # Also clean up any leftover temp-session tracking (an in-flight transition's
+        # temp id, plus the legacy fixed-suffix form for older entries)
+        in_flight_temp = info.pop("transition_temp_sid", None)
+        for temp_sid in (in_flight_temp, f"{session_id}_next"):
+            if not temp_sid:
+                continue
+            self._sessions.pop(temp_sid, None)
+            self._cleanup_boot_stream(temp_sid)
+            self.stop_log_stream(temp_sid)
+        # An in-flight transition's temp backend session has its own Fly app /
+        # Docker project — tear it down too. (Never do this for the legacy
+        # "{sid}_next" form: on Fly it maps to the same app as the live session.)
+        if self._backend and in_flight_temp and in_flight_temp != backend_sid:
+            try:
+                await self._backend.destroy_session(in_flight_temp)
+            except Exception:
+                pass
 
         if self._backend:
             try:
@@ -943,7 +963,7 @@ class SessionManager:
             return None
         result = {}
         for k, v in info.items():
-            if k in ("k6_process", "k6_reader_task", "created_dt", "ws_connections", "ws_ever_connected"):
+            if k in ("k6_process", "k6_reader_task", "created_dt", "ws_connections", "ws_ever_connected", "transition_temp_sid"):
                 continue
             if k == "k6_output":
                 result[k] = list(v) if v else []

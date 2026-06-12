@@ -1095,6 +1095,21 @@ async def terminal_ws(websocket: WebSocket, session_id: str, service: str):
                 return
             await asyncio.sleep(0.5)
 
+    # Connecting to a component that isn't part of the current state must fail
+    # fast with a clear message — otherwise the exec recovery loop below treats
+    # the missing container as a crash and tears down the whole session.
+    running = set(info.get("running_components") or [])
+    if running and service not in running:
+        await send_status(
+            f"'{service}' is not part of this state — available: {', '.join(sorted(running))}",
+            level="error",
+        )
+        try:
+            await websocket.close(code=4004)
+        except RuntimeError:
+            pass
+        return
+
     scenario = info.get("scenario", "url_shortener")
     db_name = catalog_data.scenario_db_name(scenario)
     # Kafka console is built inline rather than baked into the image (the old

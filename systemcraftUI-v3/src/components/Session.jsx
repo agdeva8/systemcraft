@@ -2,7 +2,7 @@ import { useState, useCallback, useEffect, useContext, createContext, useRef, us
 import { DockviewReact } from 'dockview'
 import { themeAbyss } from 'dockview-core'
 import 'dockview/dist/styles/dockview.css'
-import { Sparkles, Terminal, Boxes, BookOpen, Code, Play, Activity, Compass } from 'lucide-react'
+import { Sparkles, Terminal, Boxes, BookOpen, Code, Play, Activity, Compass, X } from 'lucide-react'
 import ThemeToggle from './ThemeToggle'
 import { C } from '../theme'
 import DiagramPanel from '../panels/DiagramPanel'
@@ -44,11 +44,7 @@ function DvCode() {
 function DvLoad() {
   return <div className="h-full overflow-hidden"><ErrorBoundary name="Load"><LoadConsolePanel /></ErrorBoundary></div>
 }
-function DvGuide() {
-  return <div className="h-full overflow-hidden"><ErrorBoundary name="Guide"><GuidePanel /></ErrorBoundary></div>
-}
 const DV_COMPONENTS = {
-  guide: DvGuide,
   terminal: DvTerminal,
   diagram: DvDiagram,
   tutor: DvTutor,
@@ -57,11 +53,10 @@ const DV_COMPONENTS = {
 }
 
 /* ── Tab icons (lucide) ────────────────────────────────────────── */
-const TAB_ICONS = { guide: Compass, terminal: Terminal, diagram: Boxes, tutor: BookOpen, code: Code, load: Activity }
+const TAB_ICONS = { terminal: Terminal, diagram: Boxes, tutor: BookOpen, code: Code, load: Activity }
 
 /* ── Panel metadata ─────────────────────────────────────────────── */
 const PANEL_META = {
-  guide:    { title: 'Guide',           verb: 'Start here', ring: C.accent },
   terminal: { title: 'Live Console',    verb: 'Observe',    ring: C.crit   },
   diagram:  { title: 'Architecture',    verb: 'Diagnose',   ring: C.warn   },
   tutor:    { title: 'Socratic Tutor',  verb: 'Understand', ring: C.accent },
@@ -136,11 +131,7 @@ function FloatingCode() {
 function FloatingLoad() {
   return <ErrorBoundary name="Load"><LoadConsolePanel /></ErrorBoundary>
 }
-function FloatingGuide() {
-  return <ErrorBoundary name="Guide"><GuidePanel /></ErrorBoundary>
-}
 const FLOATING_RENDERERS = {
-  guide: FloatingGuide,
   terminal: FloatingTerminal,
   diagram: FloatingDiagram,
   tutor: FloatingTutor,
@@ -149,7 +140,6 @@ const FLOATING_RENDERERS = {
 }
 
 const DV_TAB_COMPONENTS = {
-  guide: CustomTab,
   terminal: CustomTab,
   diagram: CustomTab,
   tutor: CustomTab,
@@ -341,6 +331,8 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
   const [currentStep, setCurrentStep] = useState(1)
   const [flashing, setFlashing]       = useState({})
   const [aiOpen, setAiOpen]           = useState(false)
+  const [guideOpen, setGuideOpen]     = useState(false)
+  const [guideSeen, setGuideSeen]     = useState(false)
   const [aiFloating, setAiFloating]   = useState(false)
   const [codeContext, setCodeContext]  = useState(null)
   const [terminalContext, setTerminalContext] = useState(null)
@@ -665,13 +657,7 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
       id: 'diagram', component: 'diagram', tabComponent: 'diagram', title: 'Architecture',
       position: { direction: 'right', referencePanel: 'tutor' },
     })
-    event.api.addPanel({
-      id: 'guide', component: 'guide', tabComponent: 'guide', title: 'Guide',
-      position: { direction: 'within', referencePanel: 'tutor' },
-    })
-    // Land users on the Guide so they immediately see what the scenario is
-    // and what to do — first-time intuitiveness over power-user defaults.
-    event.api.getPanel('guide')?.api.setActive()
+    event.api.getPanel('terminal')?.api.setActive()
   }, [])
 
   // Stable callback references — prevents useMemo recomputation and consumer re-renders
@@ -851,6 +837,19 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
                 restart
               </button>
             )}
+            <button
+              onClick={() => { setGuideOpen(o => !o); setGuideSeen(true) }}
+              className="inline-flex items-center gap-1 font-sans text-[0.6875rem] font-semibold rounded px-2 py-0.5 cursor-pointer transition-all leading-none shrink-0"
+              style={{
+                color: guideOpen ? 'var(--accent-ink)' : 'var(--ok)',
+                background: guideOpen ? 'var(--ok)' : 'var(--ok-soft)',
+                border: `1px solid color-mix(in srgb, var(--ok) 40%, transparent)`,
+              }}
+              title="Hands-on guide for this scenario state"
+            >
+              <Compass size={12} />
+              {guideSeen ? 'Guide' : 'Guide · start here'}
+            </button>
             {bootComplete && (
               <button
                 onClick={() => setAiOpen(o => !o)}
@@ -1117,6 +1116,37 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
               />
             </ErrorBoundary>
           </div>
+
+          {/* Guide — docked sidebar, separate from the workspace tabs */}
+          {guideOpen && (
+            <div
+              className="shrink-0 border-l flex flex-col overflow-hidden"
+              style={{ width: 420, borderLeftColor: 'var(--border)', background: 'var(--surface)' }}
+            >
+              <div
+                className="h-[36px] shrink-0 px-3 border-b flex items-center gap-2"
+                style={{ borderBottomColor: 'var(--border)', background: 'var(--surface-2)' }}
+              >
+                <Compass size={15} style={{ color: 'var(--ok)' }} />
+                <div className="font-mono text-[0.8125rem] font-semibold flex-1 tracking-[0.02em]" style={{ color: C.ink1 }}>
+                  Guide
+                </div>
+                <button
+                  onClick={() => setGuideOpen(false)}
+                  className="p-1 transition-colors cursor-pointer"
+                  style={{ color: C.ink4 }}
+                  onMouseEnter={e => { e.currentTarget.style.color = C.ink1 }}
+                  onMouseLeave={e => { e.currentTarget.style.color = C.ink4 }}
+                  title="Close"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <div className="flex-1 min-h-0 overflow-hidden">
+                <ErrorBoundary name="Guide"><GuidePanel /></ErrorBoundary>
+              </div>
+            </div>
+          )}
 
           {/* AI panel — docked sidebar (default) */}
           {aiOpen && !aiFloating && (
