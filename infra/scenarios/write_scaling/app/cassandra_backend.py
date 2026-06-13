@@ -1,17 +1,21 @@
-"""Cassandra backend for LSM compaction I/O spike simulation (state2_lsm_compaction).
+"""Real Cassandra backend for the LSM compaction scenario (state2_lsm_compaction).
 
-This module simulates Cassandra's LSM-tree write path and the periodic I/O
-spikes caused by SSTable compaction. Instead of running a full Cassandra
-instance, we use Postgres as the backing store and inject artificial delays
-that mimic the LSM compaction behavior:
+This is a *real* single-node Cassandra 4.1 instance (no simulation). Writes go
+through the genuine LSM write path: commit log → memtable → SSTable flush →
+SizeTieredCompactionStrategy compaction. The table is created with an aggressive
+compaction config (min_threshold=2) so that under sustained write load,
+compaction fires frequently and produces the teachable periodic I/O spike —
+visible as read p99 degradation and write-queue backpressure.
 
-- Memtable flush: every N writes, simulate a memtable flush (small delay)
-- Minor compaction: every M writes, simulate minor compaction (medium delay)
-- Major compaction: every K writes, simulate major compaction (large I/O spike)
+Connection is established lazily in a background thread because Cassandra takes
+~60-90s to become CQL-ready. Until connected, reads/writes raise so the caller
+can surface a 503.
 
-This produces observable p99 latency spikes that correlate with "compaction"
-cycles, teaching the user how LSM-tree write amplification manifests as
-periodic latency degradation.
+Live internals (memtable bytes, SSTable count, pending/completed compactions)
+are read by the backend via `nodetool` inside the Cassandra container
+(see backend/cassandra_parser.py). This module exposes the lighter set of
+counters that the app /metrics + /health endpoints need, sourced over CQL from
+Cassandra's system virtual tables.
 """
 
 import logging
@@ -21,198 +25,263 @@ import time
 
 log = logging.getLogger("pastebin")
 
-# Configuration
-MEMTABLE_FLUSH_SIZE = int(os.getenv("CAS_MEMTABLE_FLUSH_SIZE", "1000"))
-MINOR_COMPACTION_INTERVAL = int(os.getenv("CAS_MINOR_COMPACTION_INTERVAL", "5000"))
-MAJOR_COMPACTION_INTERVAL = int(os.getenv("CAS_MAJOR_COMPACTION_INTERVAL", "20000"))
-COMPACTION_IO_DELAY_MS = int(os.getenv("CAS_COMPACTION_IO_DELAY_MS", "200"))
-MAJOR_COMPACTION_IO_DELAY_MS = int(os.getenv("CAS_MAJOR_COMPACTION_IO_DELAY_MS", "800"))
+# ── Configuration ───────────────────────────────────────────────────────────
+CASSANDRA_HOSTS = [h.strip() for h in os.getenv("CASSANDRA_HOSTS", "cassandra").split(",") if h.strip()]
+CASSANDRA_PORT = int(os.getenv("CASSANDRA_PORT", "9042"))
+KEYSPACE = os.getenv("CASSANDRA_KEYSPACE", "pastebin")
+# Aggressive STCS so compaction is frequent enough to observe on the demo timeline.
+COMPACTION_MIN_THRESHOLD = int(os.getenv("CAS_COMPACTION_MIN_THRESHOLD", "2"))
+COMPACTION_MAX_THRESHOLD = int(os.getenv("CAS_COMPACTION_MAX_THRESHOLD", "4"))
+STATS_CACHE_TTL = 2.0  # seconds — /metrics is scraped ~every 2s
 
-# State
+# ── Module state ──────────────────────────────────────────────────────────────
+_cluster = None
+_session = None
+_connected = threading.Event()
+_connect_thread = None
+_connect_stop = threading.Event()
+_insert_stmt = None
+_select_stmt = None
+
 _write_count = 0
 _write_count_lock = threading.Lock()
-_compacting = False
-_compaction_lock = threading.Lock()
-_compaction_count = 0
-_flush_count = 0
-_memtable_size = 0
-_memtable_lock = threading.Lock()
-_sstable_count = 0
-_compaction_in_progress = False
-_last_compaction_latency_ms = 0
+_baseline_compactions = 0  # compaction_history count at connect → report delta
 
-# Background compaction thread state
-_compaction_thread = None
-_compaction_stop = threading.Event()
+# get_stats cache
+_stats_cache = {}
+_stats_cache_ts = 0.0
+_stats_lock = threading.Lock()
 
 
-def get_stats() -> dict:
-    """Return current LSM tree state for metrics."""
-    with _write_count_lock:
-        wc = _write_count
-    with _compaction_lock:
-        cc = _compaction_count
-        fc = _flush_count
-        compacting = _compacting
-        last_lat = _last_compaction_latency_ms
-    with _memtable_lock:
-        mt = _memtable_size
-        sst = _sstable_count
-    return {
-        "write_count": wc,
-        "memtable_size": mt,
-        "sstable_count": sst,
-        "flush_count": fc,
-        "compaction_count": cc,
-        "compacting": compacting,
-        "last_compaction_latency_ms": last_lat,
-        "compaction_in_progress": _compaction_in_progress,
-    }
+def _schema_cql():
+    return [
+        (
+            f"CREATE KEYSPACE IF NOT EXISTS {KEYSPACE} "
+            "WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}"
+        ),
+        (
+            f"CREATE TABLE IF NOT EXISTS {KEYSPACE}.pastes ("
+            "  paste_id text PRIMARY KEY,"
+            "  title text,"
+            "  content text,"
+            "  created_at timestamp"
+            ") WITH compaction = {"
+            "  'class': 'SizeTieredCompactionStrategy',"
+            f"  'min_threshold': {COMPACTION_MIN_THRESHOLD},"
+            f"  'max_threshold': {COMPACTION_MAX_THRESHOLD}"
+            "}"
+        ),
+    ]
+
+
+def _do_connect():
+    """Blocking connect + schema bootstrap. Runs in the background thread."""
+    global _cluster, _session, _insert_stmt, _select_stmt, _baseline_compactions
+
+    from cassandra.cluster import Cluster
+    from cassandra.policies import DCAwareRoundRobinPolicy
+
+    attempt = 0
+    while not _connect_stop.is_set():
+        attempt += 1
+        try:
+            cluster = Cluster(
+                CASSANDRA_HOSTS,
+                port=CASSANDRA_PORT,
+                connect_timeout=10,
+                load_balancing_policy=DCAwareRoundRobinPolicy(),
+            )
+            session = cluster.connect()
+            session.default_timeout = 15.0
+
+            for stmt in _schema_cql():
+                session.execute(stmt)
+            session.set_keyspace(KEYSPACE)
+
+            insert_stmt = session.prepare(
+                "INSERT INTO pastes (paste_id, title, content, created_at) "
+                "VALUES (?, ?, ?, toTimestamp(now()))"
+            )
+            select_stmt = session.prepare(
+                "SELECT paste_id, title, content, created_at FROM pastes WHERE paste_id = ?"
+            )
+
+            # Baseline compaction count so the session starts at 0.
+            try:
+                row = session.execute("SELECT COUNT(*) FROM system.compaction_history").one()
+                _baseline_compactions = int(row[0]) if row else 0
+            except Exception:
+                _baseline_compactions = 0
+
+            _cluster = cluster
+            _session = session
+            _insert_stmt = insert_stmt
+            _select_stmt = select_stmt
+            _connected.set()
+            log.info("Cassandra connected (hosts=%s, keyspace=%s, baseline_compactions=%d)",
+                     CASSANDRA_HOSTS, KEYSPACE, _baseline_compactions)
+            return
+        except Exception as e:
+            if attempt % 5 == 1:
+                log.warning("Cassandra connect attempt %d failed: %s — retrying", attempt, e)
+            _connect_stop.wait(3.0)
+
+
+def connect():
+    """Start the background connect thread (non-blocking)."""
+    global _connect_thread
+    if _connect_thread is not None and _connect_thread.is_alive():
+        return
+    _connect_stop.clear()
+    _connect_thread = threading.Thread(target=_do_connect, daemon=True, name="cassandra-connect")
+    _connect_thread.start()
+    log.info("Cassandra connect thread started (hosts=%s)", CASSANDRA_HOSTS)
+
+
+def close():
+    """Tear down the Cassandra connection."""
+    global _cluster, _session
+    _connect_stop.set()
+    if _cluster is not None:
+        try:
+            _cluster.shutdown()
+        except Exception:
+            pass
+    _cluster = None
+    _session = None
+    _connected.clear()
+
+
+def is_ready() -> bool:
+    return _connected.is_set()
 
 
 def write_paste_with_lsm(paste_id: str, title: str, content: str) -> dict:
-    """Write a paste through the simulated LSM write path.
+    """Write a paste via a real CQL INSERT (commit log → memtable → SSTable).
 
-    1. Write to commit log (fast — always returns immediately)
-    2. Insert into memtable (in-memory)
-    3. When memtable is full, trigger flush to SSTable
-    4. Every N SSTables, trigger compaction (I/O spike)
-
-    Returns a dict with timing info for observability.
+    Returns timing info. Keeps the historical key shape (lsm_write_time_ms,
+    compaction_delay_ms, compacting) so the rest of the app is unchanged.
     """
-    global _write_count, _memtable_size, _flush_count, _sstable_count
-    global _compaction_count, _last_compaction_latency_ms, _compaction_in_progress
+    global _write_count
+    if not _connected.is_set() or _session is None:
+        raise RuntimeError("Cassandra not ready")
 
     t0 = time.time()
-    compaction_delay = 0.0
-
-    # Step 1: Commit log write (simulated — always fast)
-    # In real Cassandra, this is a sequential disk write.
-
-    # Step 2: Memtable insert
-    with _memtable_lock:
-        _memtable_size += 1
-
-    # Step 3: Check if memtable needs flush
-    needs_flush = False
-    with _memtable_lock:
-        if _memtable_size >= MEMTABLE_FLUSH_SIZE:
-            needs_flush = True
-
-    if needs_flush:
-        _compaction_in_progress = True
-        with _memtable_lock:
-            _memtable_size = 0
-            _sstable_count += 1
-
-        # Simulate flush I/O delay
-        flush_delay = COMPACTION_IO_DELAY_MS / 1000.0
-        time.sleep(flush_delay)
-        compaction_delay += flush_delay
-
-        with _compaction_lock:
-            _flush_count += 1
-            _compacting = False
-
-        log.info("LSM: Memtable flushed to SSTable (delay=%.0fms, sstable_count=%d)",
-                 flush_delay * 1000, _sstable_count)
-
-        # Step 4: Check if compaction is needed
-        needs_compaction = False
-        is_major = False
-        with _write_count_lock:
-            if _write_count > 0 and _write_count % MAJOR_COMPACTION_INTERVAL == 0:
-                needs_compaction = True
-                is_major = True
-            elif _write_count > 0 and _write_count % MINOR_COMPACTION_INTERVAL == 0:
-                needs_compaction = True
-
-        if needs_compaction:
-            delay_ms = MAJOR_COMPACTION_IO_DELAY_MS if is_major else COMPACTION_IO_DELAY_MS
-            comp_label = "major" if is_major else "minor"
-
-            with _compaction_lock:
-                _compacting = True
-                _last_compaction_latency_ms = delay_ms
-
-            log.warning("LSM: %s compaction starting (delay=%.0fms, sstables=%d)",
-                        comp_label, delay_ms, _sstable_count)
-
-            # Simulate I/O spike during compaction
-            time.sleep(delay_ms / 1000.0)
-            compaction_delay += delay_ms / 1000.0
-
-            with _compaction_lock:
-                _compaction_count += 1
-                _compacting = False
-                _sstable_count = max(0, _sstable_count - 4)
-
-            log.info("LSM: %s compaction complete (latency=%.0fms)", comp_label, delay_ms)
-
-        _compaction_in_progress = False
+    _session.execute(_insert_stmt, (paste_id, title, content))
+    elapsed_ms = (time.time() - t0) * 1000.0
 
     with _write_count_lock:
         _write_count += 1
 
-    total_time = time.time() - t0
     return {
         "paste_id": paste_id,
-        "lsm_write_time_ms": round(total_time * 1000, 2),
-        "compaction_delay_ms": round(compaction_delay * 1000, 2),
-        "compacting": compaction_delay > 0,
+        "lsm_write_time_ms": round(elapsed_ms, 2),
+        "compaction_delay_ms": 0.0,
+        "compacting": False,
     }
 
 
-def _compaction_loop():
-    """Background thread: simulate periodic compaction cycles."""
-    global _compaction_count, _compacting, _last_compaction_latency_ms
-    global _compaction_in_progress, _sstable_count
-
-    while not _compaction_stop.is_set():
-        _compaction_stop.wait(30.0)
-        if _compaction_stop.is_set():
-            break
-
-        with _memtable_lock:
-            sst = _sstable_count
-
-        if sst >= 4:
-            with _compaction_lock:
-                _compacting = True
-                _compaction_in_progress = True
-
-            delay_ms = MAJOR_COMPACTION_IO_DELAY_MS
-            with _compaction_lock:
-                _last_compaction_latency_ms = delay_ms
-
-            log.warning("LSM: Background major compaction triggered (sstables=%d, delay=%dms)",
-                        sst, delay_ms)
-            time.sleep(delay_ms / 1000.0)
-
-            with _compaction_lock:
-                _compaction_count += 1
-                _compacting = False
-                _compaction_in_progress = False
-                _sstable_count = max(0, _sstable_count - 4)
-
-            log.info("LSM: Background compaction complete")
+def write_paste_batch(batch: list) -> int:
+    """Batch write — used by the Redis queue worker. batch = [(id, title, content)]."""
+    if not _connected.is_set() or _session is None:
+        raise RuntimeError("Cassandra not ready")
+    n = 0
+    for paste_id, title, content in batch:
+        _session.execute(_insert_stmt, (paste_id, title, content))
+        n += 1
+    with _write_count_lock:
+        global _write_count
+        _write_count += n
+    return n
 
 
+def get_paste(paste_id: str):
+    """Read a paste by ID. Returns dict or None."""
+    if not _connected.is_set() or _session is None:
+        return None
+    row = _session.execute(_select_stmt, (paste_id,)).one()
+    if row is None:
+        return None
+    return {
+        "paste_id": row.paste_id,
+        "title": row.title,
+        "content": row.content,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
+
+
+def _refresh_stats() -> dict:
+    """Query Cassandra system views for live LSM state. Never raises."""
+    with _write_count_lock:
+        wc = _write_count
+
+    compacting = False
+    active_progress = 0.0
+    compaction_count = 0
+
+    if _connected.is_set() and _session is not None:
+        # Active flush/compaction tasks
+        try:
+            rows = _session.execute(
+                "SELECT keyspace_name, table_name, kind, progress, total, unit "
+                "FROM system_views.sstable_tasks"
+            )
+            for r in rows:
+                if getattr(r, "keyspace_name", None) != KEYSPACE:
+                    continue
+                kind = (getattr(r, "kind", "") or "").lower()
+                if "compaction" in kind:
+                    compacting = True
+                    total = getattr(r, "total", 0) or 0
+                    prog = getattr(r, "progress", 0) or 0
+                    if total:
+                        active_progress = round(min(prog / total, 1.0) * 100, 1)
+        except Exception:
+            pass
+
+        # Completed compactions (delta from session baseline)
+        try:
+            row = _session.execute("SELECT COUNT(*) FROM system.compaction_history").one()
+            total_comp = int(row[0]) if row else 0
+            compaction_count = max(0, total_comp - _baseline_compactions)
+        except Exception:
+            pass
+
+    return {
+        "write_count": wc,
+        "compaction_count": compaction_count,
+        "compacting": compacting,
+        "compaction_progress_pct": active_progress,
+        "connected": _connected.is_set(),
+        # memtable_size / sstable_count come from nodetool (backend parser);
+        # not cheaply available over CQL.
+        "memtable_size": 0,
+        "sstable_count": 0,
+        "flush_count": 0,
+        "last_compaction_latency_ms": 0,
+    }
+
+
+def get_stats() -> dict:
+    """Cached LSM stats (TTL ~2s) so /metrics scrapes don't hammer system tables."""
+    global _stats_cache, _stats_cache_ts
+    now = time.time()
+    with _stats_lock:
+        if now - _stats_cache_ts < STATS_CACHE_TTL and _stats_cache:
+            return _stats_cache
+    fresh = _refresh_stats()
+    with _stats_lock:
+        _stats_cache = fresh
+        _stats_cache_ts = now
+    return fresh
+
+
+# ── Backwards-compatible aliases (main.py lifespan called these) ───────────────
 def start_compaction_thread():
-    """Start the background compaction simulation thread."""
-    global _compaction_thread
-    if _compaction_thread is not None and _compaction_thread.is_alive():
-        return
-    _compaction_stop.clear()
-    _compaction_thread = threading.Thread(target=_compaction_loop, daemon=True, name="lsm-compaction")
-    _compaction_thread.start()
-    log.info("LSM compaction simulation thread started")
+    """Deprecated name — now starts the real Cassandra connection."""
+    connect()
 
 
 def stop_compaction_thread():
-    """Stop the background compaction simulation thread."""
-    global _compaction_thread
-    _compaction_stop.set()
-    if _compaction_thread is not None:
-        _compaction_thread.join(timeout=5)
-        _compaction_thread = None
+    """Deprecated name — now closes the real Cassandra connection."""
+    close()

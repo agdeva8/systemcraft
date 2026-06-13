@@ -188,7 +188,7 @@ SCENARIO_TOPOLOGY = {
                             "addable": [{"id": "redis", "name": "Redis", "port": ":6379", "addsState": "state1_async_queue", "fixLabel": "Add async queue", "role": "cache"}]},
         "state1_async_queue": {"base": ["app", "postgres", "redis"],
                                "addable": [{"id": "cassandra", "name": "Cassandra", "port": ":9042", "addsState": "state2_lsm_compaction", "fixLabel": "Add Cassandra LSM", "role": "store"}]},
-        "state2_lsm_compaction": {"base": ["app", "postgres", "redis", "cassandra"], "addable": []},
+        "state2_lsm_compaction": {"base": ["app", "redis", "cassandra"], "addable": []},
     },
     "fan_out": {
         "state0_baseline": {"base": ["app", "postgres"],

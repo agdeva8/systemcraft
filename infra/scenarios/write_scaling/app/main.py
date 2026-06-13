@@ -69,42 +69,48 @@ async def lifespan(app: FastAPI):
     log.info("  REDIS_URL=%s", REDIS_URL or "(disabled)")
     log.info("  ENABLE_LSM=%s", ENABLE_LSM)
 
-    # Init PG pool
-    async def _init_pool():
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, db.init_pool)
+    # Postgres pool — only the sync/async modes use Postgres. The lsm mode
+    # writes to a real Cassandra node and has no Postgres at all.
+    init_task = None
+    if WRITE_MODE in ("sync", "async"):
+        async def _init_pool():
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(None, db.init_pool)
+        init_task = asyncio.create_task(_init_pool())
 
-    init_task = asyncio.create_task(_init_pool())
-
-    # Start Redis queue worker in async mode
+    # Start Redis queue worker in async mode (drains to Postgres)
     if WRITE_MODE == "async":
         import redis_queue
         redis_queue.start_worker()
-        log.info("  Redis queue worker started")
+        log.info("  Redis queue worker started (sink=postgres)")
 
-    # Start LSM compaction simulation thread
+    # lsm mode: connect to the real Cassandra node + drain the queue into it
     if WRITE_MODE == "lsm":
         import cassandra_backend
-        cassandra_backend.start_compaction_thread()
-        log.info("  LSM compaction simulation started")
+        import redis_queue
+        cassandra_backend.connect()
+        redis_queue.start_worker(write_batch_fn=cassandra_backend.write_paste_batch)
+        log.info("  Cassandra connect started + queue worker (sink=cassandra)")
 
     log.info("=== Ready to serve ===")
     yield
 
-    init_task.cancel()
-    try:
-        await init_task
-    except asyncio.CancelledError:
-        pass
+    if init_task is not None:
+        init_task.cancel()
+        try:
+            await init_task
+        except asyncio.CancelledError:
+            pass
 
-    log.info("Shutting down — closing pool")
-    if WRITE_MODE == "async":
+    log.info("Shutting down")
+    if WRITE_MODE in ("async", "lsm"):
         import redis_queue
         redis_queue.stop_worker()
     if WRITE_MODE == "lsm":
         import cassandra_backend
-        cassandra_backend.stop_compaction_thread()
-    db.close_pool()
+        cassandra_backend.close()
+    if WRITE_MODE in ("sync", "async"):
+        db.close_pool()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -191,7 +197,10 @@ class CreatePasteBody(BaseModel):
 @app.get("/health")
 def health():
     """Health check with connection pool and write mode status."""
-    if db.pool is None:
+    # lsm mode has no Postgres — readiness is driven by Cassandra, but the
+    # process is healthy immediately so Fly's health check passes during the
+    # ~60-90s Cassandra warmup.
+    if WRITE_MODE != "lsm" and db.pool is None:
         return {"status": "starting", "pool_used": 0, "pool_size": db.DB_POOL_SIZE}
 
     pool_stats = db.get_pool_stats()
@@ -214,12 +223,13 @@ def health():
 
     if WRITE_MODE == "lsm":
         import cassandra_backend
+        import redis_queue
         lsm_stats = cassandra_backend.get_stats()
-        resp["lsm_memtable_size"] = lsm_stats["memtable_size"]
-        resp["lsm_sstable_count"] = lsm_stats["sstable_count"]
+        resp["cassandra_connected"] = lsm_stats["connected"]
         resp["lsm_compaction_count"] = lsm_stats["compaction_count"]
         resp["lsm_compacting"] = lsm_stats["compacting"]
-        resp["lsm_last_compaction_ms"] = lsm_stats["last_compaction_latency_ms"]
+        resp["lsm_write_count"] = lsm_stats["write_count"]
+        resp["queue_depth"] = redis_queue.get_queue_depth()
 
     return resp
 
@@ -227,8 +237,14 @@ def health():
 @app.get("/metrics", response_class=PlainTextResponse)
 async def metrics_endpoint():
     """Prometheus-style metrics endpoint."""
-    pool_stats = db.get_pool_stats()
-    paste_count = db.get_paste_count()
+    if WRITE_MODE == "lsm":
+        # No Postgres in lsm mode — row count comes from the Cassandra write counter.
+        import cassandra_backend
+        pool_stats = {"used": 0, "size": 0}
+        paste_count = cassandra_backend.get_stats()["write_count"]
+    else:
+        pool_stats = db.get_pool_stats()
+        paste_count = db.get_paste_count()
 
     lines = [
         f"http_requests_total {m.request_count}",
@@ -261,13 +277,15 @@ async def metrics_endpoint():
 
     if WRITE_MODE == "lsm":
         import cassandra_backend
+        import redis_queue
         lsm_stats = cassandra_backend.get_stats()
         lines.extend([
-            f"lsm_memtable_size {lsm_stats['memtable_size']}",
-            f"lsm_sstable_count {lsm_stats['sstable_count']}",
             f"lsm_compaction_count_total {lsm_stats['compaction_count']}",
-            f"lsm_flush_count_total {lsm_stats['flush_count']}",
-            f"lsm_last_compaction_latency_ms {lsm_stats['last_compaction_latency_ms']}",
+            f"lsm_compacting {1 if lsm_stats['compacting'] else 0}",
+            f"lsm_compaction_progress_pct {lsm_stats['compaction_progress_pct']}",
+            f"lsm_write_count_total {lsm_stats['write_count']}",
+            f"cassandra_connected {1 if lsm_stats['connected'] else 0}",
+            f"queue_depth {redis_queue.get_queue_depth()}",
         ])
 
     return "\n".join(lines) + "\n"
@@ -361,37 +379,33 @@ async def create_paste(body: CreatePasteBody):
             }
 
         elif WRITE_MODE == "lsm":
-            # LSM-tree write path with compaction I/O spike simulation
-            import cassandra_backend
+            # Real Cassandra (LSM) store. Writes are enqueued to Redis and
+            # drained into Cassandra by the worker — the queue from state1
+            # carries over. User-facing p99 stays low; LSM compaction shows up
+            # as queue backpressure + read p99 spikes during compaction storms.
+            import redis_queue
+            if not redis_queue.get_redis():
+                raise HTTPException(status_code=500, detail="Redis not available")
 
             try:
-                result = cassandra_backend.write_paste_with_lsm(paste_id, title, content)
+                redis_queue.enqueue_paste(paste_id, title, content)
             except Exception as e:
                 m.record_request(time.time() - t0, error=True)
-                raise HTTPException(status_code=500, detail=f"LSM write error: {e}")
-
-            # Also persist to Postgres for read consistency
-            loop = asyncio.get_running_loop()
-            await loop.run_in_executor(None, db.insert_paste_sync, paste_id, content, title)
+                raise HTTPException(status_code=500, detail=f"Queue error: {e}")
 
             m.record_lsm_write()
             elapsed = time.time() - t0
             m.record_request(elapsed)
 
-            if result.get("compacting"):
-                log.warning("POST /paste  pid=%s  %.0fms  mode=lsm  COMPACTION SPIKE  compaction_delay=%.0fms",
-                            paste_id, elapsed * 1000, result["compaction_delay_ms"])
-            elif m.request_count % LOG_SAMPLE_RATE == 0:
-                log.info("POST /paste  pid=%s  %.1fms  mode=lsm  lsm_time=%.1fms",
-                         paste_id, elapsed * 1000, result["lsm_write_time_ms"])
+            if m.request_count % LOG_SAMPLE_RATE == 0:
+                log.info("POST /paste  pid=%s  %.1fms  mode=lsm  queue_depth=%d",
+                         paste_id, elapsed * 1000, redis_queue.get_queue_depth())
 
             return {
                 "paste_id": paste_id,
                 "title": title,
                 "write_mode": "lsm",
-                "lsm_write_time_ms": result["lsm_write_time_ms"],
-                "compaction_delay_ms": result["compaction_delay_ms"],
-                "compacting": result["compacting"],
+                "queued": True,
                 "elapsed_ms": round(elapsed * 1000, 2),
             }
 
@@ -410,7 +424,11 @@ async def create_paste(body: CreatePasteBody):
 def get_paste(paste_id: str):
     """Read a paste by ID."""
     t0 = time.time()
-    paste = db.get_paste(paste_id)
+    if WRITE_MODE == "lsm":
+        import cassandra_backend
+        paste = cassandra_backend.get_paste(paste_id)
+    else:
+        paste = db.get_paste(paste_id)
     if paste is None:
         m.record_request(time.time() - t0, error=False)
         raise HTTPException(status_code=404, detail="paste not found")
@@ -428,7 +446,12 @@ def get_paste(paste_id: str):
 def recent_pastes(limit: int = 20):
     """Get recent public pastes."""
     t0 = time.time()
-    pastes = db.get_recent_pastes(limit)
+    if WRITE_MODE == "lsm":
+        # Cassandra pastes table is keyed by paste_id with no time-ordered
+        # clustering — a "recent" listing isn't a cheap query, so it's omitted.
+        pastes = []
+    else:
+        pastes = db.get_recent_pastes(limit)
     elapsed = time.time() - t0
     m.record_request(elapsed)
     return {"pastes": pastes, "count": len(pastes)}
@@ -436,23 +459,25 @@ def recent_pastes(limit: int = 20):
 
 @app.get("/internals/lsm")
 def lsm_internals():
-    """Return current LSM tree state for the internals panel."""
+    """Lightweight live LSM counters (CQL system views). The rich pipeline view
+    (memtable bytes, SSTable counts, per-table compaction stats) is served by
+    the backend via nodetool — see /api/session/{id}/internals/cassandra."""
     if WRITE_MODE != "lsm":
         return {"enabled": False}
 
     import cassandra_backend
+    import redis_queue
     stats = cassandra_backend.get_stats()
     return {
         "enabled": True,
-        "memtable_size": stats["memtable_size"],
-        "sstable_count": stats["sstable_count"],
-        "flush_count": stats["flush_count"],
+        "connected": stats["connected"],
+        "write_count": stats["write_count"],
         "compaction_count": stats["compaction_count"],
         "compacting": stats["compacting"],
-        "last_compaction_latency_ms": stats["last_compaction_latency_ms"],
-        "memtable_flush_size": int(os.getenv("CAS_MEMTABLE_FLUSH_SIZE", "1000")),
-        "minor_compaction_interval": int(os.getenv("CAS_MINOR_COMPACTION_INTERVAL", "5000")),
-        "major_compaction_interval": int(os.getenv("CAS_MAJOR_COMPACTION_INTERVAL", "20000")),
+        "compaction_progress_pct": stats["compaction_progress_pct"],
+        "queue_depth": redis_queue.get_queue_depth(),
+        "compaction_strategy": "SizeTieredCompactionStrategy",
+        "compaction_min_threshold": int(os.getenv("CAS_COMPACTION_MIN_THRESHOLD", "2")),
     }
 
 

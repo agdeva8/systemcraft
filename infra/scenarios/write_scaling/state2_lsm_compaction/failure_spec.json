@@ -1,11 +1,11 @@
 {
   "state": "state2_lsm_compaction",
-  "description": "LSM-tree write path with simulated compaction I/O spikes. Writes go through commit log \u2192 memtable \u2192 SSTable flush \u2192 periodic compaction. Under sustained write load, compaction triggers cause latency spikes visible as periodic p99 degradation.",
+  "description": "Writes move off Postgres onto a real single-node Cassandra (LSM store). Writes enqueue to Redis and a worker drains them into Cassandra via CQL. Under sustained write load, SizeTieredCompactionStrategy fires periodic compactions — the LSM I/O spike shows up as read p99 degradation and write-queue backpressure.",
   "single_container": false,
   "components": {
     "running": [
-      "postgres",
       "redis",
+      "cassandra",
       "app"
     ],
     "addable": [],
@@ -19,15 +19,14 @@
       "environment": {
         "WRITE_MODE": "lsm",
         "ENABLE_LSM": "true",
-        "DATABASE_URL": "postgresql://postgres@{pg_hostname}:5432/pastebin",
+        "CASSANDRA_HOSTS": "{cassandra_hostname}",
+        "CASSANDRA_PORT": "9042",
+        "CASSANDRA_KEYSPACE": "pastebin",
         "REDIS_URL": "redis://{redis_hostname}:6379",
-        "DB_POOL_SIZE": "10",
-        "DB_MIN_POOL_SIZE": "3",
-        "CAS_MEMTABLE_FLUSH_SIZE": "1000",
-        "CAS_MINOR_COMPACTION_INTERVAL": "5000",
-        "CAS_MAJOR_COMPACTION_INTERVAL": "20000",
-        "CAS_COMPACTION_IO_DELAY_MS": "200",
-        "CAS_MAJOR_COMPACTION_IO_DELAY_MS": "800",
+        "QUEUE_BATCH_SIZE": "20",
+        "QUEUE_POLL_INTERVAL_MS": "50",
+        "CAS_COMPACTION_MIN_THRESHOLD": "2",
+        "CAS_COMPACTION_MAX_THRESHOLD": "4",
         "LOG_SAMPLE_RATE": "1"
       }
     },
@@ -40,17 +39,19 @@
         "REDIS_MAXMEMORY": "64mb"
       }
     },
-    "postgres": {
-      "image": "sc/postgres-urlshortener:latest",
-      "memory_mb": 512,
-      "nano_cpus": 250000000,
-      "health_check": "pg_isready -U postgres -h 127.0.0.1",
+    "cassandra": {
+      "image": "sc/cassandra:latest",
+      "memory_mb": 2048,
+      "nano_cpus": 1500000000,
+      "health_check": "nodetool statusbinary | grep -q running",
+      "health_check_timeout": 180,
+      "health_check_interval": 5,
       "environment": {
-        "POSTGRES_HOST_AUTH_METHOD": "trust",
-        "POSTGRES_DB": "pastebin",
-        "PG_MAX_CONNECTIONS": "30",
-        "PG_SHARED_BUFFERS": "32MB",
-        "SC_SCENARIO": "write_scaling"
+        "MAX_HEAP_SIZE": "1024M",
+        "HEAP_NEWSIZE": "256M",
+        "CASSANDRA_CLUSTER_NAME": "systemcraft",
+        "CASSANDRA_ENDPOINT_SNITCH": "GossipingPropertyFileSnitch",
+        "CASSANDRA_DC": "datacenter1"
       }
     }
   },
@@ -58,8 +59,8 @@
     "latency_p99_ms_gt": 150,
     "lsm_compaction_count_gt": 0,
     "error_rate_pct_lt": 5,
-    "db_cpu_pct_lt": 90
+    "queue_depth_lt": 2000
   },
-  "fix_action": "Observe the periodic latency spikes in the metrics graph. These correlate with LSM compaction events (check /internals/lsm for memtable flush and compaction counters). Tune CAS_COMPACTION_IO_DELAY_MS to reduce spike amplitude or increase CAS_MEMTABLE_FLUSH_SIZE to flush less frequently.",
-  "note": "LSM compaction I/O spikes are expected and periodic. The memtable fills every ~1000 writes (CAS_MEMTABLE_FLUSH_SIZE), causing a flush (200ms delay). Every ~5000 writes a minor compaction occurs (200ms). Every ~20000 writes a major compaction occurs (800ms). p99 spikes align with these cycles."
+  "fix_action": "Watch the periodic read p99 spikes and queue-depth backpressure — they correlate with Cassandra compaction. Open the cassandra terminal and run `nodetool compactionstats` / `nodetool tablestats pastebin.pastes` to see memtable flushes and pending compactions. Tune the table's compaction strategy (e.g. raise min_threshold or switch to LeveledCompactionStrategy) to trade write amplification for read latency.",
+  "note": "Real Cassandra 4.1, single node. Table pastebin.pastes uses SizeTieredCompactionStrategy with min_threshold=2 so compaction is frequent under load. Compaction count is read live from system.compaction_history; active tasks from system_views.sstable_tasks. cqlsh + nodetool available via the cassandra live console. ~60-90s boot."
 }

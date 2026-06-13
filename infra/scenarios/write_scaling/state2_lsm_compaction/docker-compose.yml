@@ -1,18 +1,66 @@
 version: "3.9"
 
+# Local end-to-end stack for state2_lsm_compaction: real Cassandra (LSM store) +
+# Redis queue + app (WRITE_MODE=lsm). Build context is the repo root because the
+# Dockerfiles COPY from infra/. Run from repo root:
+#   docker compose -p sc-dev -f infra/scenarios/write_scaling/state2_lsm_compaction/docker-compose.yml up --build
+
 services:
+  cassandra:
+    image: sc/cassandra:latest
+    build:
+      context: ../../../..
+      dockerfile: infra/images/cassandra/Dockerfile
+    container_name: sc_${SESSION_ID:-dev}-cassandra
+    hostname: cassandra
+    environment:
+      - MAX_HEAP_SIZE=1024M
+      - HEAP_NEWSIZE=256M
+      - CASSANDRA_CLUSTER_NAME=systemcraft
+    healthcheck:
+      test: ["CMD-SHELL", "nodetool statusbinary | grep -q running"]
+      interval: 5s
+      timeout: 10s
+      retries: 36
+      start_period: 60s
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: sc_${SESSION_ID:-dev}-redis
+    hostname: redis
+    command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+    restart: unless-stopped
+
   app:
-    image: sc/write_scaling-state2_lsm_compaction:latest
+    image: sc/write-scaling-app:latest
+    build:
+      context: ../../../..
+      dockerfile: infra/images/write_scaling/app/Dockerfile
     container_name: sc_${SESSION_ID:-dev}-state2-lsm-compaction
     hostname: app
     ports:
       - "${APP_PORT:-8080}:8080"
-      - "5432"
-      - "6379"
       - "8765"
     environment:
       - SESSION_ID=${SESSION_ID:-dev}
+      - APP_BIND_HOST=0.0.0.0
       - WRITE_MODE=lsm
+      - ENABLE_LSM=true
+      - CASSANDRA_HOSTS=cassandra
+      - CASSANDRA_PORT=9042
+      - CASSANDRA_KEYSPACE=pastebin
+      - REDIS_URL=redis://redis:6379
+      - QUEUE_BATCH_SIZE=20
+      - QUEUE_POLL_INTERVAL_MS=50
+      - CAS_COMPACTION_MIN_THRESHOLD=2
+      - CAS_COMPACTION_MAX_THRESHOLD=4
+      - LOG_SAMPLE_RATE=1
+    depends_on:
+      cassandra:
+        condition: service_healthy
+      redis:
+        condition: service_started
     cap_add:
       - SYS_PTRACE
     healthcheck:
@@ -20,5 +68,5 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
-      start_period: 30s
+      start_period: 20s
     restart: unless-stopped

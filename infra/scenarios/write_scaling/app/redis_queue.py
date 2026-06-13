@@ -23,6 +23,9 @@ QUEUE_POLL_INTERVAL_MS = int(os.getenv("QUEUE_POLL_INTERVAL_MS", "50"))
 _redis_client = None
 _worker_thread = None
 _worker_stop = threading.Event()
+# Pluggable batch writer. Default (state1_async_queue) drains to Postgres;
+# state2_lsm_compaction sets this to the real Cassandra batch writer.
+_write_batch_fn = None
 _queue_depth = 0
 _queue_depth_lock = threading.Lock()
 _batches_processed = 0
@@ -78,9 +81,16 @@ def get_worker_stats() -> dict:
     }
 
 
-def start_worker():
-    """Start the background worker thread that drains the Redis queue."""
-    global _worker_thread, _worker_stop
+def start_worker(write_batch_fn=None):
+    """Start the background worker thread that drains the Redis queue.
+
+    write_batch_fn(batch) is the sink for drained items, where batch is a list
+    of (paste_id, title, content) tuples. Defaults to Postgres batch insert
+    (state1_async_queue); state2_lsm_compaction passes the Cassandra writer.
+    """
+    global _worker_thread, _worker_stop, _write_batch_fn
+    if write_batch_fn is not None:
+        _write_batch_fn = write_batch_fn
     if _worker_thread is not None and _worker_thread.is_alive():
         return
 
@@ -114,6 +124,8 @@ def _worker_loop():
     global _batches_processed, _items_processed, _queue_depth
 
     import db
+    # Default sink is Postgres batch insert; lsm mode overrides via start_worker.
+    write_batch = _write_batch_fn or db.insert_paste_batch
 
     r = get_redis()
     poll_timeout = max(1, QUEUE_POLL_INTERVAL_MS // 1000)
@@ -136,7 +148,7 @@ def _worker_loop():
                     log.warning("Worker: malformed queue entry, skipping")
 
             if batch:
-                db.insert_paste_batch(batch)
+                write_batch(batch)
                 _batches_processed += 1
                 _items_processed += len(batch)
                 with _queue_depth_lock:

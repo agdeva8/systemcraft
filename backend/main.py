@@ -1190,12 +1190,43 @@ cat <<'BANNER'
 BANNER
 exec bash --rcfile /tmp/.s3_bashrc -i
 """
+    # Cassandra console: image ships cqlsh + nodetool. Wait for the native
+    # transport (CQL) to come up — the node takes ~60-90s to boot — then drop
+    # into bash with cqlsh / nodetool helpers.
+    cassandra_console = r"""
+echo "waiting for Cassandra native transport (CQL)..."
+until nodetool statusbinary 2>/dev/null | grep -q running; do sleep 1; done
+cat > /tmp/.cql_bashrc <<'BRC'
+alias cql='cqlsh'
+alias tables='cqlsh -e "DESCRIBE TABLES;"'
+alias pastes='cqlsh -e "SELECT paste_id,title FROM pastebin.pastes LIMIT 20;"'
+alias tablestats='nodetool tablestats pastebin.pastes'
+alias compactionstats='nodetool compactionstats'
+alias info='nodetool info'
+alias tpstats='nodetool tpstats'
+PS1='cassandra> '
+BRC
+cat <<'BANNER'
+=== Cassandra console ===
+
+  cqlsh                                  # open CQL shell (then: USE pastebin;)
+  tables                                 # list tables
+  pastes                                 # sample rows from pastebin.pastes
+  tablestats                             # nodetool tablestats — SSTables, memtable, space
+  compactionstats                        # nodetool compactionstats — pending/active compactions
+  info                                   # nodetool info — heap, load, uptime
+  tpstats                                # nodetool tpstats — thread-pool / dropped messages
+
+BANNER
+exec bash --rcfile /tmp/.cql_bashrc -i
+"""
     shell_map = {
         "postgres": ["sh", "-c",
             "until pg_isready -U postgres -h 127.0.0.1 -q 2>/dev/null; do sleep 0.5; done; "
             f"psql -U postgres -d {db_name} "
             '--variable=PROMPT1="sql> " --variable=PROMPT2="sql> "'],
         "redis": ["redis-cli"],
+        "cassandra": ["sh", "-c", cassandra_console],
         "kafka": ["sh", "-c", kafka_console],
         "elasticsearch": ["sh", "-c", es_console],
         "s3": ["sh", "-c", s3_console],
@@ -1685,11 +1716,11 @@ async def internals_kafka(session_id: str):
 
 @app.get("/api/session/{session_id}/internals/cassandra")
 async def internals_cassandra(session_id: str):
-    """Cassandra LSM-tree internals — write path pipeline, compaction stats, read repair.
+    """Cassandra LSM-tree internals — write path pipeline + live compaction stats.
 
-    Proxies to the Pastebin (write_scaling) app's /internals/lsm endpoint.
-    Returns structured LSM internals: commit log, memtable, SSTable stages,
-    compaction cycles, and estimated read repair probability.
+    Reads real state from the Cassandra container via `nodetool tablestats` and
+    `nodetool compactionstats`: memtable size, SSTable count, pending/active
+    compactions, space used. No simulation.
     """
     if not session_manager.get_session_info(session_id):
         raise HTTPException(status_code=404, detail="session not found")
@@ -1697,19 +1728,8 @@ async def internals_cassandra(session_id: str):
     if not backend:
         raise HTTPException(status_code=503, detail="no backend loaded")
 
-    # Resolve app container connectivity
-    app_port = await session_manager.get_container_port(session_id, "app", 8080)
-    app_host = "localhost"
-    if app_port is None:
-        fly_ip = getattr(backend, 'get_app_ip', lambda _: None)(session_id)
-        if fly_ip:
-            app_host = f"[{fly_ip}]"
-            app_port = 8080
-
     import cassandra_parser
-    return await cassandra_parser.get_cassandra_internals(
-        backend, session_id, app_port=app_port, app_host=app_host,
-    )
+    return await cassandra_parser.get_cassandra_internals(backend, session_id)
 
 
 @app.get("/api/session/{session_id}/internals/elasticsearch")

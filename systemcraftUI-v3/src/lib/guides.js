@@ -74,7 +74,7 @@ export const GUIDES = {
 
   write_scaling: {
     title: 'Pastebin — Write Scaling',
-    about: 'A pastebin where the problem is writes, not reads. Journey: synchronous Postgres inserts that exhaust the pool, an async Redis queue that decouples the write path, then a Cassandra-style LSM write path with compaction stalls.',
+    about: 'A pastebin where the problem is writes, not reads. Journey: synchronous Postgres inserts that exhaust the pool, an async Redis queue that decouples the write path, then a real Cassandra LSM write path with compaction stalls.',
     flow: 'client → app :8080 → Redis (queue) → worker → Postgres / LSM store',
     states: {
       state0_baseline: {
@@ -107,15 +107,17 @@ export const GUIDES = {
       state2_lsm_compaction: {
         name: 'LSM compaction stalls',
         status: 'broken',
-        whats: 'Writes flow through an LSM tree: commit log → in-memory memtable → flushed SSTables → periodic compaction merges them. Compaction is heavy sequential I/O — while it runs, write latency spikes. Fast writes, periodic stalls: the LSM tradeoff.',
-        goal: 'Correlate each latency spike with a compaction cycle.',
+        whats: 'Writes move off Postgres onto a real single-node Cassandra (LSM store). Path: commit log → in-memory memtable → flushed SSTables → SizeTieredCompactionStrategy merges them. Writes enqueue to Redis and a worker drains them into Cassandra. Compaction is heavy sequential I/O — while it runs, read p99 spikes and the write queue backs up. Fast writes, periodic stalls: the LSM tradeoff.',
+        goal: 'Correlate each read-latency spike (and queue-depth bump) with a real compaction cycle.',
         try: [
-          { do: 'Live LSM internals — memtable, SSTables, compaction', where: 'app', cmd: 'curl -s localhost:8080/internals/lsm | jq' },
-          { do: 'Keep writing while you watch', where: 'app', cmd: `for i in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null -X POST localhost:8080/paste -H 'Content-Type: application/json' -d '{"title":"w","content":"lsm load"}'; done` },
-          { do: 'Poll internals during Load (Ctrl+C to stop)', where: 'app', cmd: 'while true; do curl -s localhost:8080/internals/lsm | jq -c "{memtable_bytes, sstables, compacting}"; sleep 2; done' },
+          { do: 'Open the Cassandra console', where: 'cassandra', cmd: 'compactionstats' },
+          { do: 'See SSTable count, memtable size, pending flushes', where: 'cassandra', cmd: 'tablestats' },
+          { do: 'Watch compactions live (Ctrl+C to stop)', where: 'cassandra', cmd: 'while true; do nodetool compactionstats; sleep 2; done' },
+          { do: 'Inspect rows via CQL', where: 'cassandra', cmd: `cqlsh -e "SELECT count(*) FROM pastebin.pastes;"` },
+          { do: 'Live LSM counters from the app', where: 'app', cmd: 'curl -s localhost:8080/internals/lsm | jq' },
         ],
-        watch: ['Each time sstables count drops, a compaction just merged them — check the p99 chart at that moment. Spikes line up with compaction, not with traffic.'],
-        fix: 'Tune flush/compaction thresholds in the Code Editor to trade memory for fewer, larger compactions.',
+        watch: ['When `nodetool compactionstats` shows a pending/active task, check the p99 chart and queue depth at that moment — they spike with compaction, not with traffic. `nodetool tablestats` SSTable count climbs, then drops when a compaction merges them.'],
+        fix: 'Open the Cassandra console and ALTER the table compaction strategy (e.g. raise min_threshold so compactions are fewer/larger, or switch to LeveledCompactionStrategy) to trade write amplification for steadier read latency: `cqlsh -e "ALTER TABLE pastebin.pastes WITH compaction = {\'class\':\'LeveledCompactionStrategy\'};"`',
       },
     },
   },
