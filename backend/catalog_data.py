@@ -45,7 +45,7 @@ SHELVES = [
         "sub": "Inverted indexes, relevance scoring, refresh lag.",
         "concepts": [
             {"slug": "inverted-index", "title": "Inverted Index", "desc": "Terms map to doc IDs. Refresh interval = write-to-read delay.", "tier": "T1", "stack": ["elasticsearch"], "scenario": "search", "state": "state1_inverted_index", "vehicle": "Job Board", "enabled": True, "disabledMsg": ""},
-            {"slug": "relevance-scoring", "title": "Relevance Scoring (BM25)", "desc": "TF-IDF weighting determines result order. Tune for your domain.", "tier": "T2", "stack": ["elasticsearch"], "scenario": "search", "state": "state2_index_refresh_lag", "vehicle": "Job Board", "enabled": True, "disabledMsg": ""},
+            {"slug": "relevance-scoring", "title": "Relevance Scoring (BM25)", "desc": "TF-IDF weighting determines result order. Tune for your domain.", "tier": "T2", "stack": ["elasticsearch"], "scenario": "search", "state": "state1_inverted_index", "vehicle": "Job Board", "enabled": True, "disabledMsg": ""},
         ],
     },
     {

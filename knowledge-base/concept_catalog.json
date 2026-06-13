@@ -273,7 +273,7 @@
       "kb_file": "patterns/dealing-with-contention.md",
       "kb_anchor": "#systemcraft-two-phase-commit-2pc",
       "scenario": "consistency",
-      "state": "state0_baseline",
+      "state": "state1_two_phase_commit",
       "tier": 1,
       "concept_target": "two-phase-commit",
       "tags": ["consistency", "distributed-transactions", "postgres"]
@@ -297,7 +297,7 @@
       "kb_file": "patterns/dealing-with-contention.md",
       "kb_anchor": "#systemcraft-idempotency-keys",
       "scenario": "consistency",
-      "state": "state2_idempotency",
+      "state": "state0_baseline",
       "tier": 3,
       "concept_target": "idempotency-keys",
       "tags": ["consistency", "reliability", "api-design"]
@@ -325,19 +325,6 @@
       "tier": 3,
       "concept_target": "consistent-hashing",
       "tags": ["sharding", "distribution", "redis"]
-    },
-
-    "sse-realtime": {
-      "title": "Server-Sent Events (SSE)",
-      "description": "Server pushes events over HTTP keep-alive. One-directional, simpler than WebSockets. Used by SystemCraft itself for the live metrics stream to the frontend.",
-      "kb_file": "patterns/realtime-updates.md",
-      "kb_anchor": "#server-sent-events-sse-the-efficient-one-way-street",
-      "scenario": null,
-      "state": null,
-      "tier": null,
-      "concept_target": "sse",
-      "tags": ["realtime", "http", "streaming"],
-      "note": "Used by SystemCraft itself for metrics stream — meta-learning opportunity"
     }
   },
 

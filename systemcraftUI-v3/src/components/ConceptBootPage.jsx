@@ -51,8 +51,10 @@ export default function ConceptBootPage({ concept, sessionId, bootError, onRetry
   const booting = !sessionId && !bootError
 
   return (
-    <div className="flex h-full items-center justify-center" style={{ background: 'var(--bg)' }}>
-      <div className="w-full max-w-[680px] relative px-4">
+    <div className="flex h-full justify-center" style={{ background: 'var(--bg)' }}>
+      <div className="w-full max-w-[680px] h-full flex flex-col px-4 py-6">
+        {/* Scrollable content */}
+        <div className="flex-1 min-h-0 overflow-y-auto">
         <button
           onClick={onBack}
           className="bg-transparent border-none cursor-pointer sc-meta p-0 mb-5 block hover:text-ink1"
@@ -132,12 +134,14 @@ export default function ConceptBootPage({ concept, sessionId, bootError, onRetry
             ))}
           </div>
         </div>
+        </div>
+        {/* /Scrollable content */}
 
-        {/* Action button */}
+        {/* Action button — pinned to bottom */}
         <button
           onClick={sessionId ? onLaunch : bootError ? onRetry : undefined}
           disabled={!sessionId && !bootError}
-          className="sc-btn"
+          className="sc-btn shrink-0"
           style={{
             width: '100%', marginTop: 12, justifyContent: 'center', fontSize: '0.875rem',
             cursor: sessionId || bootError ? 'pointer' : 'not-allowed',
