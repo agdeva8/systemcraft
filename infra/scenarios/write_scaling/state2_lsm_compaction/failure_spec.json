@@ -43,7 +43,7 @@
       "image": "sc/cassandra:latest",
       "memory_mb": 2048,
       "nano_cpus": 1500000000,
-      "health_check": "nc -z ::1 9042 || nc -z 127.0.0.1 9042",
+      "health_check": "ss -ltn | grep -q :9042",
       "health_check_timeout": 180,
       "health_check_interval": 5,
       "environment": {

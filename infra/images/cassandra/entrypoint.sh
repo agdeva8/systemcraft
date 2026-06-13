@@ -17,11 +17,13 @@ export HEAP_NEWSIZE="${HEAP_NEWSIZE:-256M}"
 SIXPN=$(ip -6 addr show scope global 2>/dev/null | grep -oE 'fdaa:[0-9a-f:]+' | head -1)
 if [ -n "$SIXPN" ]; then
     echo "Fly 6PN detected ($SIXPN) — binding Cassandra to IPv6"
+    # Bind everything to the concrete 6PN address. NOT "::" — a bare "::" written
+    # unquoted into cassandra.yaml is invalid YAML (SnakeYAML reads it as a
+    # mapping indicator → ConfigurationException → exit 3 crash loop). A full
+    # IPv6 literal (colons not followed by a space) is a valid YAML plain scalar.
     export CASSANDRA_LISTEN_ADDRESS="$SIXPN"
     export CASSANDRA_BROADCAST_ADDRESS="$SIXPN"
-    # rpc on :: binds all IPv6 (the 6PN address for the app + ::1 for local cqlsh);
-    # broadcast_rpc must be a concrete routable address.
-    export CASSANDRA_RPC_ADDRESS="::"
+    export CASSANDRA_RPC_ADDRESS="$SIXPN"
     export CASSANDRA_BROADCAST_RPC_ADDRESS="$SIXPN"
     export CASSANDRA_SEEDS="$SIXPN"
 fi

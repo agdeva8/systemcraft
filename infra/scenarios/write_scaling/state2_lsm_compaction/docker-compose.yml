@@ -18,7 +18,7 @@ services:
       - HEAP_NEWSIZE=256M
       - CASSANDRA_CLUSTER_NAME=systemcraft
     healthcheck:
-      test: ["CMD-SHELL", "nc -z ::1 9042 || nc -z 127.0.0.1 9042"]
+      test: ["CMD-SHELL", "ss -ltn | grep -q :9042"]
       interval: 5s
       timeout: 10s
       retries: 36

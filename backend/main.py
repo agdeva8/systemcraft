@@ -1194,14 +1194,14 @@ exec bash --rcfile /tmp/.s3_bashrc -i
     # transport (CQL) to come up — the node takes ~60-90s to boot — then drop
     # into bash with cqlsh / nodetool helpers.
     cassandra_console = r"""
-echo "waiting for Cassandra native transport (CQL)..."
-# nc, not nodetool — the wait loop must not spawn a JVM every second on a
-# memory-constrained node. 9042 open == native transport up.
-until nc -z ::1 9042 2>/dev/null || nc -z 127.0.0.1 9042 2>/dev/null; do sleep 1; done
-# On Fly the native transport binds IPv6 (::) — cqlsh's default 127.0.0.1 won't
-# reach it, so connect via ::1. On local Docker (IPv4) use 127.0.0.1.
+# On Fly the native transport binds the concrete 6PN IPv6; on local Docker it's
+# 127.0.0.1. Discover the right host, then wait for 9042 with nc (no JVM — the
+# wait loop must not spawn a nodetool JVM every second on a constrained node).
 CQLHOST=127.0.0.1
-ip -6 addr show scope global 2>/dev/null | grep -q fdaa && CQLHOST=::1
+SIXPN=$(ip -6 addr show scope global 2>/dev/null | grep -oE 'fdaa:[0-9a-f:]+' | head -1)
+[ -n "$SIXPN" ] && CQLHOST=$SIXPN
+echo "waiting for Cassandra native transport (CQL) on $CQLHOST..."
+until nc -z "$CQLHOST" 9042 2>/dev/null; do sleep 1; done
 cat > /tmp/.cql_bashrc <<BRC
 export CQLHOST=$CQLHOST
 alias cql="cqlsh \$CQLHOST"
