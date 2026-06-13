@@ -128,7 +128,7 @@ export const GUIDES = {
       state0_baseline: {
         name: 'Fan-out on write',
         status: 'broken',
-        whats: 'When a user posts, the app inserts one feed_entries row per follower — a celebrity with 5,000 followers means 5,000 INSERTs for one post. Reads are instant; writes amplify brutally and exhaust the 10-connection pool.',
+        whats: 'When a user posts, the app inserts one feed_entries row per follower — a celebrity with ~1,000 followers means ~1,000 INSERTs for one post. Reads are instant; writes amplify brutally and exhaust the 10-connection pool.',
         goal: 'Measure write amplification with your own post.',
         try: [
           { do: 'Count feed rows before', where: 'postgres', cmd: 'SELECT count(*) FROM feed_entries;' },

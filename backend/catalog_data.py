@@ -8,6 +8,8 @@ SHELVES = [
             {"slug": "thundering-herd", "title": "Thundering Herd", "desc": "TTLs expire in lockstep. 500 requests slam Postgres at the same instant.", "tier": "T2", "stack": ["redis", "ttl-jitter"], "scenario": "url_shortener", "state": "state2_thundering_herd", "vehicle": "URL Shortener", "enabled": True, "disabledMsg": ""},
             {"slug": "hot-key", "title": "Hot Key Problem", "desc": "One viral key gets 80% of traffic. Redis CPU saturates a single core.", "tier": "T3", "stack": ["redis", "l1-cache"], "scenario": "url_shortener", "state": "state3_hotkey", "vehicle": "URL Shortener", "enabled": True, "disabledMsg": ""},
             {"slug": "connection-pool-exhaustion", "title": "Connection Pool Exhaustion", "desc": "max_connections saturated. Requests queue. CPU stays calm.", "tier": "T1", "stack": ["postgres"], "scenario": "url_shortener", "state": "state0_baseline", "vehicle": "URL Shortener", "enabled": True, "disabledMsg": ""},
+            {"slug": "db-indexing-btree", "title": "B-Tree Indexing", "desc": "How Postgres B-tree indexes accelerate point lookups and range scans.", "tier": "T1", "stack": ["postgres"], "scenario": None, "state": None, "vehicle": "URL Shortener", "enabled": False, "disabledMsg": "Coming soon"},
+            {"slug": "read-replicas", "title": "Read Replicas", "desc": "Route reads to replica, writes to primary. Replica lag means stale reads possible.", "tier": "T3", "stack": ["postgres"], "scenario": None, "state": None, "vehicle": "URL Shortener", "enabled": False, "disabledMsg": "Coming soon"},
         ],
     },
     {
@@ -18,6 +20,7 @@ SHELVES = [
             {"slug": "async-queues", "title": "Async Queues", "desc": "Accept → enqueue → 202. Workers drain. Decouple latency from throughput.", "tier": "T1", "stack": ["redis", "queue"], "scenario": "write_scaling", "state": "state1_async_queue", "vehicle": "Pastebin", "enabled": True, "disabledMsg": ""},
             {"slug": "lsm-tree", "title": "LSM Tree & Compaction", "desc": "Memtable flush → SSTable → compaction I/O spike. The Cassandra story.", "tier": "T2", "stack": ["cassandra"], "scenario": "write_scaling", "state": "state2_lsm_compaction", "vehicle": "Pastebin", "enabled": True, "disabledMsg": ""},
             {"slug": "fan-out-on-write", "title": "Fan-out on Write vs Read", "desc": "Pre-push to N inboxes vs pull at read time. Latency vs storage tradeoff.", "tier": "T2", "stack": ["redis"], "scenario": "fan_out", "state": "state0_baseline", "vehicle": "Notifications", "enabled": True, "disabledMsg": ""},
+            {"slug": "backpressure", "title": "Backpressure & Load Shedding", "desc": "Producer slows or sheds load when consumer queue fills. Protects from unbounded queue growth and cascading failure.", "tier": "T2", "stack": ["redis"], "scenario": None, "state": None, "vehicle": "Pastebin", "enabled": False, "disabledMsg": "Coming soon"},
         ],
     },
     {
@@ -27,6 +30,8 @@ SHELVES = [
         "concepts": [
             {"slug": "token-bucket", "title": "Token Bucket", "desc": "Atomic DECR + TTL. Smooth bursty clients without blocking sustained load.", "tier": "T1", "stack": ["redis"], "scenario": "rate_limiting", "state": "state1_token_bucket", "vehicle": "API Gateway", "enabled": True, "disabledMsg": ""},
             {"slug": "sliding-window", "title": "Sliding Window", "desc": "Sorted set of timestamps. No fixed-window edge artifacts.", "tier": "T2", "stack": ["redis"], "scenario": "rate_limiting", "state": "state2_sliding_window", "vehicle": "API Gateway", "enabled": True, "disabledMsg": ""},
+            {"slug": "distributed-rate-limiting", "title": "Distributed Rate Limiting", "desc": "Rate limit across nodes via a shared Redis counter. Non-atomic read-check-write races — fix with Lua (EVAL) or MULTI/EXEC.", "tier": "T3", "stack": ["redis"], "scenario": None, "state": None, "vehicle": "API Gateway", "enabled": False, "disabledMsg": "Coming soon"},
+            {"slug": "consistent-hashing", "title": "Consistent Hashing", "desc": "Distribute keys across nodes so adding/removing a node remaps minimal keys. Scales stateful services without full redistribution.", "tier": "T3", "stack": ["redis"], "scenario": None, "state": None, "vehicle": "API Gateway", "enabled": False, "disabledMsg": "Coming soon"},
         ],
     },
     {
@@ -36,7 +41,7 @@ SHELVES = [
         "concepts": [
             {"slug": "kafka-partitions", "title": "Kafka Partitions", "desc": "Consumer groups divide partitions. Parallelism = partition count ceiling.", "tier": "T1", "stack": ["kafka"], "scenario": "stream_proc", "state": "state1_kafka", "vehicle": "Analytics Pipeline", "enabled": True, "disabledMsg": ""},
             {"slug": "at-least-once-delivery", "title": "At-Least-Once Delivery", "desc": "Retries duplicate messages. Idempotency keys downstream.", "tier": "T2", "stack": ["kafka"], "scenario": "stream_proc", "state": "state2_at_least_once", "vehicle": "Analytics Pipeline", "enabled": True, "disabledMsg": ""},
-            {"slug": "offset-management", "title": "Consumer Lag", "desc": "Lag spikes during partition rebalance. Slow consumers fall behind.", "tier": "T3", "stack": ["kafka"], "scenario": "stream_proc", "state": "state3_consumer_lag", "vehicle": "Analytics Pipeline", "enabled": True, "disabledMsg": ""},
+            {"slug": "offset-management", "title": "Consumer Lag", "desc": "One consumer owns all partitions and can't drain them — lag grows monotonically as producers outpace.", "tier": "T3", "stack": ["kafka"], "scenario": "stream_proc", "state": "state3_consumer_lag", "vehicle": "Analytics Pipeline", "enabled": True, "disabledMsg": ""},
         ],
     },
     {
@@ -46,6 +51,7 @@ SHELVES = [
         "concepts": [
             {"slug": "inverted-index", "title": "Inverted Index", "desc": "Terms map to doc IDs. Refresh interval = write-to-read delay.", "tier": "T1", "stack": ["elasticsearch"], "scenario": "search", "state": "state1_inverted_index", "vehicle": "Job Board", "enabled": True, "disabledMsg": ""},
             {"slug": "relevance-scoring", "title": "Relevance Scoring (BM25)", "desc": "TF-IDF weighting determines result order. Tune for your domain.", "tier": "T2", "stack": ["elasticsearch"], "scenario": "search", "state": "state1_inverted_index", "vehicle": "Job Board", "enabled": True, "disabledMsg": ""},
+            {"slug": "index-refresh-lag", "title": "Index Refresh Lag & Shard Routing", "desc": "ES refreshes segments ~1s by default — new writes not instantly searchable. Uneven shard routing creates hot shards.", "tier": "T3", "stack": ["elasticsearch"], "scenario": None, "state": None, "vehicle": "Job Board", "enabled": False, "disabledMsg": "Coming soon"},
         ],
     },
     {
@@ -55,6 +61,8 @@ SHELVES = [
         "concepts": [
             {"slug": "two-phase-commit", "title": "Two-Phase Commit", "desc": "Coordinator + prepare + commit. Blocks indefinitely on coordinator failure.", "tier": "T1", "stack": ["postgres"], "scenario": "consistency", "state": "state1_two_phase_commit", "vehicle": "Bank Transfer", "enabled": True, "disabledMsg": ""},
             {"slug": "saga-pattern", "title": "Saga Pattern", "desc": "Local transactions + compensating rollbacks. No global lock.", "tier": "T2", "stack": ["postgres"], "scenario": "consistency", "state": "state2_saga_pattern", "vehicle": "Bank Transfer", "enabled": True, "disabledMsg": ""},
+            {"slug": "idempotency-keys", "title": "Idempotency Keys", "desc": "Client sends a unique key per request. Server dedupes retries via DB check-and-insert. Prevents double-charging.", "tier": "T3", "stack": ["postgres"], "scenario": None, "state": None, "vehicle": "Bank Transfer", "enabled": False, "disabledMsg": "Coming soon"},
+            {"slug": "eventual-consistency", "title": "Eventual Consistency", "desc": "Replicas converge without synchronous coordination. Stale reads possible during the convergence window.", "tier": "T2", "stack": ["postgres"], "scenario": None, "state": None, "vehicle": "Bank Transfer", "enabled": False, "disabledMsg": "Coming soon"},
         ],
     },
     {
@@ -64,6 +72,7 @@ SHELVES = [
         "concepts": [
             {"slug": "presigned-urls", "title": "Presigned URLs", "desc": "Client uploads direct to S3. App server never touches the blob.", "tier": "T1", "stack": ["s3"], "scenario": "blob_store", "state": "state1_presigned_url", "vehicle": "Blob Store", "enabled": True, "disabledMsg": ""},
             {"slug": "multipart-upload", "title": "Multipart Upload", "desc": "Split → parallel parts → server assembles. Resumable.", "tier": "T2", "stack": ["s3"], "scenario": "blob_store", "state": "state2_cdn_cache", "vehicle": "Blob Store", "enabled": True, "disabledMsg": ""},
+            {"slug": "cdn-caching", "title": "CDN Edge Caching & Origin Protection", "desc": "Cache blobs at edge nodes worldwide. Signed URLs prevent cache-bypass. Staggered TTLs prevent edge-wide stampedes.", "tier": "T3", "stack": ["s3"], "scenario": None, "state": None, "vehicle": "Blob Store", "enabled": False, "disabledMsg": "Coming soon"},
         ],
     },
 ]
