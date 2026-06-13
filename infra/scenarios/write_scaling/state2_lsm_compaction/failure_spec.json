@@ -25,8 +25,8 @@
         "REDIS_URL": "redis://{redis_hostname}:6379",
         "QUEUE_BATCH_SIZE": "20",
         "QUEUE_POLL_INTERVAL_MS": "50",
-        "CAS_COMPACTION_MIN_THRESHOLD": "2",
-        "CAS_COMPACTION_MAX_THRESHOLD": "4",
+        "CAS_COMPACTION_MIN_THRESHOLD": "4",
+        "CAS_COMPACTION_MAX_THRESHOLD": "8",
         "LOG_SAMPLE_RATE": "1"
       }
     },
@@ -43,12 +43,12 @@
       "image": "sc/cassandra:latest",
       "memory_mb": 2048,
       "nano_cpus": 1500000000,
-      "health_check": "nodetool statusbinary | grep -q running",
+      "health_check": "nc -z ::1 9042 || nc -z 127.0.0.1 9042",
       "health_check_timeout": 180,
       "health_check_interval": 5,
       "environment": {
-        "MAX_HEAP_SIZE": "1024M",
-        "HEAP_NEWSIZE": "256M",
+        "MAX_HEAP_SIZE": "768M",
+        "HEAP_NEWSIZE": "200M",
         "CASSANDRA_CLUSTER_NAME": "systemcraft",
         "CASSANDRA_ENDPOINT_SNITCH": "GossipingPropertyFileSnitch",
         "CASSANDRA_DC": "datacenter1"

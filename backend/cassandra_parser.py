@@ -21,8 +21,14 @@ CASSANDRA_COMPONENT = "cassandra"
 KEYSPACE = "pastebin"
 TABLE = "pastes"
 
+# nodetool spawns a JVM per call — on a memory-constrained Cassandra machine,
+# polling it on every panel refresh risks OOM. Cache results per session so
+# rapid frontend polls reuse one nodetool run.
+_CACHE_TTL = 5.0
+_cache: dict = {}  # session_id -> (monotonic_ts, result)
 
-async def _exec_collect(backend, session_id: str, cmd: list, timeout: float = 10.0) -> Optional[str]:
+
+async def _exec_collect(backend, session_id: str, cmd: list, timeout: float = 15.0) -> Optional[str]:
     """Exec a command in the Cassandra container and collect stdout as text."""
     try:
         handle = await backend.exec_in_component(session_id, CASSANDRA_COMPONENT, cmd, tty=False)
@@ -98,7 +104,12 @@ def _parse_compactionstats(text: str) -> dict:
 
 async def get_cassandra_internals(backend, session_id: str) -> dict:
     """Collect real Cassandra LSM internals via nodetool. Returns structured data."""
-    ts = asyncio.get_running_loop().time()
+    loop = asyncio.get_running_loop()
+    ts = loop.time()
+
+    cached = _cache.get(session_id)
+    if cached and (ts - cached[0]) < _CACHE_TTL:
+        return cached[1]
 
     tablestats_raw = await _exec_collect(
         backend, session_id, ["nodetool", "tablestats", f"{KEYSPACE}.{TABLE}"]
@@ -129,7 +140,7 @@ async def get_cassandra_internals(backend, session_id: str) -> dict:
     else:
         sstable_status = "healthy"
 
-    return {
+    result = {
         "available": True,
         "enabled": True,
         "ts": int(ts * 1000),
@@ -182,7 +193,9 @@ async def get_cassandra_internals(backend, session_id: str) -> dict:
         },
         "parameters": {
             "compaction_strategy": "SizeTieredCompactionStrategy",
-            "min_threshold": 2,
-            "max_threshold": 4,
+            "min_threshold": 4,
+            "max_threshold": 8,
         },
     }
+    _cache[session_id] = (ts, result)
+    return result

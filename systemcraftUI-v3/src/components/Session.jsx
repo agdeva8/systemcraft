@@ -219,7 +219,17 @@ const BOOT_STEP_LABELS = {
   keepalive: 'still booting',
 }
 
-function BootProgressInline({ bootPhase, bootProgress, sessionError, waitingForSession }) {
+const BOOT_COMP_LABEL = {
+  postgres: 'bringing up postgres',
+  redis: 'bringing up redis',
+  cassandra: 'bringing up cassandra',
+  localstack: 'bringing up s3',
+  s3: 'bringing up s3',
+  kafka: 'bringing up kafka',
+  elasticsearch: 'bringing up elasticsearch',
+}
+
+function BootProgressInline({ bootPhase, bootProgress, sessionError, waitingForSession, runningComponents = [] }) {
   if (sessionError) {
     return (
       <div className="flex items-center gap-3 flex-1 min-w-0">
@@ -237,14 +247,25 @@ function BootProgressInline({ bootPhase, bootProgress, sessionError, waitingForS
     )
   }
 
-  const step = bootProgress?.step || (bootPhase === 'checking' ? 'starting' : 'starting')
-  const stepIdx = BOOT_STEP_ORDER.indexOf(step)
+  const step = bootProgress?.step || 'starting'
+
+  // Data-driven: the backend emits step=<component> as each component becomes
+  // ready (redis, cassandra, postgres, localstack, …) in boot order, then 'app',
+  // then 'ready'. Build the chip list from the session's real components so the
+  // strip reflects the actual scenario, not a hardcoded postgres/app pipeline.
+  const comps = (runningComponents && runningComponents.length) ? runningComponents : ['app']
+  const nonApp = comps.filter(c => c !== 'app')
+  const order = ['starting', 'image', 'container', ...nonApp, 'app', 'ready']
+  let stepIdx = order.indexOf(step)
+  // keepalive / unknown step (heartbeat after components) → treat as late-boot
+  if (stepIdx === -1) stepIdx = order.indexOf('app')
+  const idxOf = (k) => order.indexOf(k)
 
   const pipeline = [
-    { key: 'container',  label: 'creating container…',     done: stepIdx >= BOOT_STEP_ORDER.indexOf('container'),     active: stepIdx >= 0 && stepIdx < BOOT_STEP_ORDER.indexOf('container') },
-    { key: 'postgres',   label: 'bringing up postgres',     done: stepIdx > BOOT_STEP_ORDER.indexOf('postgres'),       active: step === 'postgres' },
-    { key: 'app',        label: 'starting app server',       done: stepIdx > BOOT_STEP_ORDER.indexOf('app') || step === 'ready', active: step === 'app' || (step === 'keepalive' && stepIdx < BOOT_STEP_ORDER.indexOf('ready')) },
-    { key: 'metrics',    label: 'metrics streaming',         done: false,                                                active: step === 'ready' || step === 'keepalive' },
+    { key: 'container', label: 'creating container', done: stepIdx > idxOf('container'), active: stepIdx >= 0 && stepIdx <= idxOf('container') },
+    ...nonApp.map(c => ({ key: c, label: BOOT_COMP_LABEL[c] || `bringing up ${c}`, done: stepIdx > idxOf(c), active: step === c })),
+    { key: 'app', label: 'starting app server', done: step === 'ready' || stepIdx > idxOf('app'), active: step === 'app' },
+    { key: 'metrics', label: 'metrics streaming', done: false, active: step === 'ready' },
   ]
 
   return (
@@ -361,13 +382,17 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
 
   const target = view?.target || view?.slug || 'cache-aside'
   const bootProgressEffective = bootProgress || localBootProgress
+  const metricsLive = Boolean(metrics && !metrics.error && metrics.ts)
+  // Boot is complete when the SSE says ready/done OR when metrics are streaming
+  // (app is up). Relying on the SSE alone strands terminals if the 'ready'
+  // event is missed — metricsLive is the safety net so canConnect still flips.
   const bootComplete = Boolean(
     bootProgressEffective?.done ||
-    bootProgressEffective?.step === 'ready'
+    bootProgressEffective?.step === 'ready' ||
+    metricsLive
   )
   const sessionReady = Boolean(sessionId) && !sessionError
   const terminalsReady = Boolean(sessionId) && !sessionError
-  const metricsLive = Boolean(metrics && !metrics.error && metrics.ts)
   const appReady = Boolean(sessionId && !sessionError && metricsLive)
   const showBootInMetrics = !appReady
   const scenario = view?.scenario || 'url_shortener'
@@ -1080,6 +1105,7 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
               bootProgress={bootProgressEffective}
               sessionError={sessionError}
               waitingForSession={sessionLoading && !sessionId}
+              runningComponents={runningComponents}
             />
           )}
 

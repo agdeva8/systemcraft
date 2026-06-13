@@ -8,6 +8,24 @@ set -e
 export MAX_HEAP_SIZE="${MAX_HEAP_SIZE:-1024M}"
 export HEAP_NEWSIZE="${HEAP_NEWSIZE:-256M}"
 
+# ── Fly 6PN IPv6 binding ────────────────────────────────────────────────────
+# On Fly, the app reaches Cassandra over the private 6PN IPv6 (fdaa:...).
+# Cassandra's default rpc_address binds IPv4 (0.0.0.0) only, so the IPv6 client
+# can't connect. Detect the 6PN address and bind listen/rpc/seeds to it. On
+# local Docker (IPv4 bridge, no fdaa: address) we skip this and the image's
+# default auto-detection works.
+SIXPN=$(ip -6 addr show scope global 2>/dev/null | grep -oE 'fdaa:[0-9a-f:]+' | head -1)
+if [ -n "$SIXPN" ]; then
+    echo "Fly 6PN detected ($SIXPN) — binding Cassandra to IPv6"
+    export CASSANDRA_LISTEN_ADDRESS="$SIXPN"
+    export CASSANDRA_BROADCAST_ADDRESS="$SIXPN"
+    # rpc on :: binds all IPv6 (the 6PN address for the app + ::1 for local cqlsh);
+    # broadcast_rpc must be a concrete routable address.
+    export CASSANDRA_RPC_ADDRESS="::"
+    export CASSANDRA_BROADCAST_RPC_ADDRESS="$SIXPN"
+    export CASSANDRA_SEEDS="$SIXPN"
+fi
+
 # ── In-container PTY bridge (cqlsh / nodetool live console) ─────────────────────
 echo "Starting term_service on port 8765..."
 python3 /term_service.py &

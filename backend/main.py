@@ -1195,11 +1195,18 @@ exec bash --rcfile /tmp/.s3_bashrc -i
     # into bash with cqlsh / nodetool helpers.
     cassandra_console = r"""
 echo "waiting for Cassandra native transport (CQL)..."
-until nodetool statusbinary 2>/dev/null | grep -q running; do sleep 1; done
-cat > /tmp/.cql_bashrc <<'BRC'
-alias cql='cqlsh'
-alias tables='cqlsh -e "DESCRIBE TABLES;"'
-alias pastes='cqlsh -e "SELECT paste_id,title FROM pastebin.pastes LIMIT 20;"'
+# nc, not nodetool — the wait loop must not spawn a JVM every second on a
+# memory-constrained node. 9042 open == native transport up.
+until nc -z ::1 9042 2>/dev/null || nc -z 127.0.0.1 9042 2>/dev/null; do sleep 1; done
+# On Fly the native transport binds IPv6 (::) — cqlsh's default 127.0.0.1 won't
+# reach it, so connect via ::1. On local Docker (IPv4) use 127.0.0.1.
+CQLHOST=127.0.0.1
+ip -6 addr show scope global 2>/dev/null | grep -q fdaa && CQLHOST=::1
+cat > /tmp/.cql_bashrc <<BRC
+export CQLHOST=$CQLHOST
+alias cql="cqlsh \$CQLHOST"
+alias tables="cqlsh \$CQLHOST -e 'DESCRIBE TABLES;'"
+alias pastes="cqlsh \$CQLHOST -e 'SELECT paste_id,title FROM pastebin.pastes LIMIT 20;'"
 alias tablestats='nodetool tablestats pastebin.pastes'
 alias compactionstats='nodetool compactionstats'
 alias info='nodetool info'
@@ -1209,7 +1216,7 @@ BRC
 cat <<'BANNER'
 === Cassandra console ===
 
-  cqlsh                                  # open CQL shell (then: USE pastebin;)
+  cql                                    # open CQL shell (then: USE pastebin;)
   tables                                 # list tables
   pastes                                 # sample rows from pastebin.pastes
   tablestats                             # nodetool tablestats — SSTables, memtable, space

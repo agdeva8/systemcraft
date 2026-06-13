@@ -4,7 +4,7 @@ FROM cassandra:4.1
 # (the in-container PTY bridge) plus interactive shell tooling for the live console.
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
     python3 python3-pip \
-    zsh vim nano less tree jq wget curl netcat-openbsd procps \
+    zsh vim nano less tree jq wget curl netcat-openbsd procps iproute2 \
     && pip3 install --no-cache-dir --break-system-packages websockets \
     && rm -rf /var/lib/apt/lists/*
 

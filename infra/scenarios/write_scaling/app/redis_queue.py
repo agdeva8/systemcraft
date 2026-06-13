@@ -30,6 +30,7 @@ _queue_depth = 0
 _queue_depth_lock = threading.Lock()
 _batches_processed = 0
 _items_processed = 0
+_sink_fail_count = 0
 
 
 def get_redis() -> redis.Redis | None:
@@ -148,7 +149,26 @@ def _worker_loop():
                     log.warning("Worker: malformed queue entry, skipping")
 
             if batch:
-                write_batch(batch)
+                try:
+                    write_batch(batch)
+                except Exception as werr:
+                    # Sink not ready (e.g. Cassandra still connecting / restarting).
+                    # Re-queue the drained items at the head and back off, rather
+                    # than dropping them and hot-spinning.
+                    try:
+                        payloads = [json.dumps({"paste_id": p[0], "title": p[1], "content": p[2]})
+                                    for p in batch]
+                        r.lpush(QUEUE_KEY, *reversed(payloads))
+                    except Exception:
+                        pass
+                    global _sink_fail_count
+                    _sink_fail_count += 1
+                    if _sink_fail_count % 50 == 1:
+                        log.warning("Worker: sink not ready — re-queued %d item(s): %s",
+                                    len(batch), werr)
+                    time.sleep(1.0)
+                    continue
+
                 _batches_processed += 1
                 _items_processed += len(batch)
                 with _queue_depth_lock:
