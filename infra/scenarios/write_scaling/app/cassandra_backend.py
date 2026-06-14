@@ -26,7 +26,11 @@ import time
 log = logging.getLogger("pastebin")
 
 # ── Configuration ───────────────────────────────────────────────────────────
-CASSANDRA_HOSTS = [h.strip() for h in os.getenv("CASSANDRA_HOSTS", "cassandra").split(",") if h.strip()]
+# The backend wraps IPv6 hostnames in brackets (for URL contexts like
+# postgresql://[::1]:5432). The cassandra-driver wants a BARE address, so strip
+# the brackets — otherwise Cluster() treats "[fdaa:...]" as a hostname and never
+# connects (keyspace never gets created).
+CASSANDRA_HOSTS = [h.strip().strip("[]") for h in os.getenv("CASSANDRA_HOSTS", "cassandra").split(",") if h.strip()]
 CASSANDRA_PORT = int(os.getenv("CASSANDRA_PORT", "9042"))
 KEYSPACE = os.getenv("CASSANDRA_KEYSPACE", "pastebin")
 # Aggressive STCS so compaction is frequent enough to observe on the demo timeline.
