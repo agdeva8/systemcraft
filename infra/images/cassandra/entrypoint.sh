@@ -26,10 +26,12 @@ if [ -n "$SIXPN" ]; then
     export CASSANDRA_RPC_ADDRESS="$SIXPN"
     export CASSANDRA_BROADCAST_RPC_ADDRESS="$SIXPN"
     export CASSANDRA_SEEDS="$SIXPN"
-    # The JVM must prefer IPv6 or gossip/seed self-recognition and native-transport
-    # binding on the 6PN address fail (node exits ~2min: "unable to gossip with
-    # any seeds"). cassandra-env.sh appends JVM_EXTRA_OPTS to JVM_OPTS.
-    export JVM_EXTRA_OPTS="${JVM_EXTRA_OPTS} -Djava.net.preferIPv6Addresses=true"
+    # Cassandra's default jvm options set -Djava.net.preferIPv4Stack=true, which
+    # disables the IPv6 stack → binding the 6PN address fails with "Address family
+    # not supported by protocol" → exit 1. Override it (last -D wins) so the IPv6
+    # stack is enabled, and prefer IPv6 addresses. cassandra-env.sh appends
+    # JVM_EXTRA_OPTS to JVM_OPTS, so these land last on the command line.
+    export JVM_EXTRA_OPTS="${JVM_EXTRA_OPTS} -Djava.net.preferIPv4Stack=false -Djava.net.preferIPv6Addresses=true"
 fi
 
 # ── In-container PTY bridge (cqlsh / nodetool live console) ─────────────────────
