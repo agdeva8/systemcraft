@@ -1199,7 +1199,8 @@ exec bash --rcfile /tmp/.s3_bashrc -i
 # wait loop must not spawn a nodetool JVM every second on a constrained node).
 CQLHOST=127.0.0.1
 SIXPN=$(ip -6 addr show scope global 2>/dev/null | grep -oE 'fdaa:[0-9a-f:]+' | head -1)
-[ -n "$SIXPN" ] && CQLHOST=$SIXPN
+NT="nodetool"
+if [ -n "$SIXPN" ]; then CQLHOST=$SIXPN; NT="nodetool -h ::1"; fi
 echo "waiting for Cassandra native transport (CQL) on $CQLHOST..."
 until nc -z "$CQLHOST" 9042 2>/dev/null; do sleep 1; done
 cat > /tmp/.cql_bashrc <<BRC
@@ -1207,10 +1208,10 @@ export CQLHOST=$CQLHOST
 alias cql="cqlsh \$CQLHOST"
 alias tables="cqlsh \$CQLHOST -e 'DESCRIBE TABLES;'"
 alias pastes="cqlsh \$CQLHOST -e 'SELECT paste_id,title FROM pastebin.pastes LIMIT 20;'"
-alias tablestats='nodetool tablestats pastebin.pastes'
-alias compactionstats='nodetool compactionstats'
-alias info='nodetool info'
-alias tpstats='nodetool tpstats'
+alias tablestats="$NT tablestats pastebin.pastes"
+alias compactionstats="$NT compactionstats"
+alias info="$NT info"
+alias tpstats="$NT tpstats"
 PS1='cassandra> '
 BRC
 cat <<'BANNER'

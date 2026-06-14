@@ -28,6 +28,15 @@ _CACHE_TTL = 5.0
 _cache: dict = {}  # session_id -> (monotonic_ts, result)
 
 
+def _nodetool(args: str) -> list:
+    """Build a nodetool command that works on Fly and locally.
+
+    With preferIPv6Addresses (required for the 6PN bind), Cassandra's JMX binds
+    [::1]:7199, so nodetool's default 127.0.0.1 target is refused. Try ::1 first,
+    fall back to the default (local Docker, where JMX is on 127.0.0.1)."""
+    return ["sh", "-c", f"nodetool -h ::1 {args} 2>/dev/null || nodetool {args}"]
+
+
 async def _exec_collect(backend, session_id: str, cmd: list, timeout: float = 15.0) -> Optional[str]:
     """Exec a command in the Cassandra container and collect stdout as text."""
     try:
@@ -112,7 +121,7 @@ async def get_cassandra_internals(backend, session_id: str) -> dict:
         return cached[1]
 
     tablestats_raw = await _exec_collect(
-        backend, session_id, ["nodetool", "tablestats", f"{KEYSPACE}.{TABLE}"]
+        backend, session_id, _nodetool(f"tablestats {KEYSPACE}.{TABLE}")
     )
     if tablestats_raw is None:
         return {
@@ -122,7 +131,7 @@ async def get_cassandra_internals(backend, session_id: str) -> dict:
             "ts": int(ts * 1000),
         }
 
-    compaction_raw = await _exec_collect(backend, session_id, ["nodetool", "compactionstats"]) or ""
+    compaction_raw = await _exec_collect(backend, session_id, _nodetool("compactionstats")) or ""
 
     ts_data = _parse_tablestats(tablestats_raw)
     comp_data = _parse_compactionstats(compaction_raw)
