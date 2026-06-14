@@ -42,13 +42,13 @@
     "cassandra": {
       "image": "sc/cassandra:latest",
       "memory_mb": 2048,
-      "nano_cpus": 1500000000,
+      "nano_cpus": 2000000000,
       "health_check": "ss -ltn | grep -q :9042",
       "health_check_timeout": 180,
       "health_check_interval": 5,
       "environment": {
-        "MAX_HEAP_SIZE": "768M",
-        "HEAP_NEWSIZE": "200M",
+        "MAX_HEAP_SIZE": "1024M",
+        "HEAP_NEWSIZE": "256M",
         "CASSANDRA_CLUSTER_NAME": "systemcraft",
         "CASSANDRA_ENDPOINT_SNITCH": "GossipingPropertyFileSnitch",
         "CASSANDRA_DC": "datacenter1"
