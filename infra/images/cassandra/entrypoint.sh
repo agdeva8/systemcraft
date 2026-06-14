@@ -34,6 +34,15 @@ if [ -n "$SIXPN" ]; then
     export JVM_EXTRA_OPTS="${JVM_EXTRA_OPTS} -Djava.net.preferIPv4Stack=false -Djava.net.preferIPv6Addresses=true"
 fi
 
+# ── Force frequent memtable flushes (the state2 teaching signal) ────────────────
+# The whole point of state2 is the LSM compaction I/O spike. With the default
+# memtable space (~256MiB at our heap), small pastes never fill it, so nothing
+# flushes and compaction never fires. Shrink it so the memtable flushes every few
+# thousand writes → SSTables accumulate → SizeTieredCompactionStrategy
+# (min_threshold=4) compacts them → observable spike. Overridable.
+MEMTABLE_SPACE="${CAS_MEMTABLE_HEAP_SPACE:-32MiB}"
+sed -i "s/^# *memtable_heap_space:.*/memtable_heap_space: ${MEMTABLE_SPACE}/" /etc/cassandra/cassandra.yaml || true
+
 # ── In-container PTY bridge (cqlsh / nodetool live console) ─────────────────────
 echo "Starting term_service on port 8765..."
 python3 /term_service.py &
