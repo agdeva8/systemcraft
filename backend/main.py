@@ -1117,6 +1117,14 @@ async def terminal_ws(websocket: WebSocket, session_id: str, service: str):
     # standalone sc/kafka image doesn't carry it).
     kafka_console = r"""
 export PATH=/opt/kafka/bin:$PATH
+# The broker advertises its Fly internal hostname in metadata responses. JVM
+# clients redirect there after bootstrap, so the hostname must resolve from
+# inside the container — add it to /etc/hosts pointing to 127.0.0.1.
+KAFKA_ADV_HOST=$(grep '^advertised.listeners' /opt/kafka/config/kraft/server.properties 2>/dev/null \
+    | sed 's/.*PLAINTEXT:\/\///' | cut -d: -f1)
+if [ -n "$KAFKA_ADV_HOST" ] && [ "$KAFKA_ADV_HOST" != "localhost" ]; then
+    echo "127.0.0.1 $KAFKA_ADV_HOST" >> /etc/hosts 2>/dev/null || true
+fi
 mkdir -p /root/kafka-zdotdir
 cat > /root/kafka-zdotdir/.zshrc <<'ZRC'
 export PATH=/opt/kafka/bin:$PATH

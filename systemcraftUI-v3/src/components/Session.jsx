@@ -898,21 +898,6 @@ export default function Session({ view, liveSessionId, sessionLoading, sessionEr
           <div className="h-full transition-[width] duration-600 ease" style={{ width: `${(currentStep / STEPS.length) * 100}%`, background: 'var(--accent)' }} />
         </div>
 
-        {/* ── Mission strip ─────────────────────────────────────── */}
-        <div
-          className="shrink-0 px-4 py-0.5 flex items-center gap-2 border-b"
-          style={{ background: 'var(--surface)', borderBottomColor: 'var(--border)' }}
-        >
-          <span className="sc-label flex-shrink-0" style={{ fontSize: '0.5rem', color: C.ink4 }}>Mission</span>
-          <span className="text-[0.875rem] font-normal leading-snug flex-1 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap"
-            style={{ fontFamily: 'var(--font-sans)', color: C.ink2 }}>{OBJECTIVE}</span>
-          <span
-            className="inline-flex items-center justify-center shrink-0 font-mono text-[0.625rem] font-medium rounded px-2 py-0.5 whitespace-nowrap"
-            style={{ color: C.ink4, background: 'var(--surface-2)', border: `1px solid var(--border)` }}
-          >
-            fix · {target.replace(/-/g, ' ')}
-          </span>
-        </div>
 
         {/* ── Load row ──────────────────────────────────────────── */}
         <div className="shrink-0 flex items-center gap-3 px-4 h-[38px] border-b overflow-x-auto"

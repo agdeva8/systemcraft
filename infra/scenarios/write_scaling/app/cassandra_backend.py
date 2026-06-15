@@ -25,6 +25,12 @@ import time
 
 log = logging.getLogger("pastebin")
 
+# The cassandra-driver logs ERROR for every failed connect attempt during
+# startup retries (Cassandra boots in ~73s). Suppress so "Control connection
+# failed to connect" doesn't alarm readers — our retry loop handles recovery.
+logging.getLogger("cassandra.cluster").setLevel(logging.CRITICAL)
+logging.getLogger("cassandra.connection").setLevel(logging.CRITICAL)
+
 # ── Configuration ───────────────────────────────────────────────────────────
 # The backend wraps IPv6 hostnames in brackets (for URL contexts like
 # postgresql://[::1]:5432). The cassandra-driver wants a BARE address, so strip

@@ -112,11 +112,11 @@ export const GUIDES = {
         try: [
           { do: 'Open the Cassandra console', where: 'cassandra', cmd: 'compactionstats' },
           { do: 'See SSTable count, memtable size, pending flushes', where: 'cassandra', cmd: 'tablestats' },
-          { do: 'Watch compactions live (Ctrl+C to stop)', where: 'cassandra', cmd: 'while true; do nodetool compactionstats; sleep 2; done' },
+          { do: 'Watch compactions live (Ctrl+C to stop)', where: 'cassandra', cmd: 'while true; do compactionstats; sleep 2; done' },
           { do: 'Inspect rows via CQL', where: 'cassandra', cmd: `cqlsh -e "SELECT count(*) FROM pastebin.pastes;"` },
           { do: 'Live LSM counters from the app', where: 'app', cmd: 'curl -s localhost:8080/internals/lsm | jq' },
         ],
-        watch: ['When `nodetool compactionstats` shows a pending/active task, check the p99 chart and queue depth at that moment — they spike with compaction, not with traffic. `nodetool tablestats` SSTable count climbs, then drops when a compaction merges them.'],
+        watch: ['When `compactionstats` shows a pending/active task, check the p99 chart and queue depth at that moment — they spike with compaction, not with traffic. `tablestats` SSTable count climbs, then drops when a compaction merges them.'],
         fix: 'Open the Cassandra console and ALTER the table compaction strategy (e.g. raise min_threshold so compactions are fewer/larger, or switch to LeveledCompactionStrategy) to trade write amplification for steadier read latency: `cqlsh -e "ALTER TABLE pastebin.pastes WITH compaction = {\'class\':\'LeveledCompactionStrategy\'};"`',
       },
     },
