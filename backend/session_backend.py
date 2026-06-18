@@ -158,6 +158,25 @@ class SessionBackend(Protocol):
         """
         ...
 
+    async def suspend_session(self, session_id: str) -> None:
+        """Suspend all machines/containers for this session.
+
+        Suspended resources retain state (disk + memory) but stop billing
+        for compute. Used after a user disconnects to cut idle cost without
+        losing session state. Must be idempotent — calling on an already-
+        suspended or non-existent session must not raise.
+        """
+        ...
+
+    async def resume_session(self, session_id: str) -> None:
+        """Resume all suspended machines/containers for this session.
+
+        Inverse of suspend_session. Must be idempotent — calling on an
+        already-running session must not raise. Must block until all
+        components are back in a usable state.
+        """
+        ...
+
     async def ensure_running(self, session_id: str) -> bool:
         """Ensure the session container is running.
 

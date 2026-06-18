@@ -101,7 +101,13 @@ Enabled concepts (18 live, rest "coming soon"):
 
 **Fly backend**: one Fly app per session (`sc-<session_id>`), one Fly Machine per component. Machines communicate over 6PN (IPv6 private network) at `<component>.sc-<session_id>.internal`.
 
-Sessions expire after 45 min TTL or on explicit DELETE. A cleanup loop runs every 15s.
+Session lifecycle (env-tunable, defaults below):
+- Hard TTL `SESSION_TTL_MINUTES` (default **20 min**) → destroy.
+- WS disconnect > `SUSPEND_IDLE_SECONDS` (default **180s = 3 min**) → suspend machines via Fly Machines API (`POST /machines/<id>/suspend`). State preserved, no compute billing.
+- WS reconnect → `ensure_resumed` → `POST /machines/<id>/start`, blocks ~30s until healthy.
+- WS disconnect > `DESTROY_AFTER_DISCONNECT_SECONDS` (default **600s = 10 min**) → destroy.
+- Cleanup loop runs every `CLEANUP_INTERVAL_SECONDS` (default 15s).
+- Docker dev backend treats suspend/resume as no-op (local containers cost nothing).
 
 ## Data Flow
 
@@ -111,7 +117,7 @@ Browser
   ├─ SSE  GET /api/session/{id}/boot           → progress events during session boot
   ├─ SSE  GET /api/session/{id}/logs           → live log tail with grep
   ├─ WS   /api/session/{id}/terminal/{svc}     → PTY exec in container
-  ├─ WS   /api/session/{id}/heartbeat          → keep-alive (30s timeout resets TTL)
+  ├─ WS   /api/session/{id}/heartbeat          → keep-alive; reconnect auto-resumes suspended machines
   ├─ POST /api/session/{id}/diagnose           → Claude Opus Socratic response
   ├─ POST /api/session/{id}/assist             → streaming Claude assist (non-Socratic)
   ├─ POST /api/session/{id}/traffic            → set virtual_users (k6 inside app container)

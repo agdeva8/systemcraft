@@ -701,6 +701,19 @@ class DockerBackend:
 
         logger.info("Destroyed session %s", session_id)
 
+    async def suspend_session(self, session_id: str) -> None:
+        """No-op on Docker dev backend.
+
+        Suspension is a Fly cost-saving mechanism for prod. Local Docker
+        containers cost nothing, so we leave them running. Keeping this a
+        no-op preserves dev UX (no pause/resume delay between actions).
+        """
+        return
+
+    async def resume_session(self, session_id: str) -> None:
+        """No-op — see suspend_session."""
+        return
+
     async def destroy_all_sessions(self) -> None:
         """Destroy all sc_ containers and sc_ networks from previous runs. Idempotent."""
         async with self._client() as client:

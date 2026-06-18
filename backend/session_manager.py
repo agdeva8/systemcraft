@@ -38,9 +38,17 @@ import persistence
 
 logger = logging.getLogger(__name__)
 
-SESSION_TTL = timedelta(minutes=45)
-HEARTBEAT_TIMEOUT = 30
-CLEANUP_INTERVAL = 15
+SESSION_TTL = timedelta(minutes=int(os.getenv("SESSION_TTL_MINUTES", "20")))
+HEARTBEAT_TIMEOUT = int(os.getenv("HEARTBEAT_TIMEOUT_SECONDS", "30"))
+CLEANUP_INTERVAL = int(os.getenv("CLEANUP_INTERVAL_SECONDS", "15"))
+# After this many seconds of WS disconnect, suspend the session's machines
+# (keeps state, stops compute billing on Fly). Default 180s = 3 min.
+SUSPEND_IDLE_SECONDS = int(os.getenv("SUSPEND_IDLE_SECONDS", "180"))
+# After this many seconds of WS disconnect, give up and destroy the session.
+# Default 600s = 10 min — gives the user a window to refresh the tab.
+DESTROY_AFTER_DISCONNECT_SECONDS = int(
+    os.getenv("DESTROY_AFTER_DISCONNECT_SECONDS", "600")
+)
 
 VU_SCALE_FACTOR = 10
 MAX_ACTUAL_VUS = 200
@@ -170,7 +178,8 @@ class SessionManager:
         def _hostname(match: "re.Match[str]") -> str:
             component = self._HOSTNAME_ALIASES.get(match.group(1), match.group(1))
             if self._uses_fly_network():
-                app_name = f"sc-{session_id[:8]}"
+                prefix = os.getenv("SESSION_APP_PREFIX", "sc")
+                app_name = f"{prefix}-{session_id[:8]}"
                 return f"{app_name}-{component}.{app_name}.internal"
             # Docker bridge network DNS: container alias = component name
             return component
@@ -988,6 +997,22 @@ class SessionManager:
         if info:
             info["ws_connections"] = max(0, info.get("ws_connections", 1) - 1)
 
+    async def ensure_resumed(self, session_id: str) -> None:
+        """If session machines are suspended, resume them in-place.
+
+        Called when the user's heartbeat WebSocket reconnects after a
+        suspend. Blocks until the backend reports machines healthy.
+        """
+        info = self._sessions.get(session_id)
+        if not info or not info.get("suspended"):
+            return
+        logger.info("Resuming suspended session %s", session_id[:8])
+        try:
+            await self._backend.resume_session(session_id)
+            info["suspended"] = False
+        except Exception as e:
+            logger.warning("Resume failed for %s: %s", session_id[:8], e)
+
     # ------------------------------------------------------------------
     # Session save / resume
     # ------------------------------------------------------------------
@@ -1467,19 +1492,46 @@ class SessionManager:
                 for sid, info in list(self._sessions.items())
                 if now - info.get("created_dt", now) > SESSION_TTL
             ]
-            stale_heartbeat = [
+            disconnected_long = [
                 sid
                 for sid, info in list(self._sessions.items())
                 if sid not in expired_ttl
                 and info.get("ws_ever_connected", False)
                 and info.get("ws_connections", 0) == 0
-                and now_ts - info.get("last_heartbeat", now_ts) > HEARTBEAT_TIMEOUT
+                and now_ts - info.get("last_heartbeat", now_ts)
+                    > DESTROY_AFTER_DISCONNECT_SECONDS
+            ]
+            to_suspend = [
+                sid
+                for sid, info in list(self._sessions.items())
+                if sid not in expired_ttl
+                and sid not in disconnected_long
+                and info.get("ws_ever_connected", False)
+                and info.get("ws_connections", 0) == 0
+                and not info.get("suspended", False)
+                and now_ts - info.get("last_heartbeat", now_ts) > SUSPEND_IDLE_SECONDS
             ]
 
             for sid in expired_ttl:
                 logger.info("TTL expiry: destroying %s", sid)
                 await self.destroy_session(sid)
 
-            for sid in stale_heartbeat:
-                logger.info("Heartbeat stale: destroying %s", sid)
+            for sid in disconnected_long:
+                logger.info(
+                    "Disconnected > %ds: destroying %s",
+                    DESTROY_AFTER_DISCONNECT_SECONDS, sid,
+                )
                 await self.destroy_session(sid)
+
+            for sid in to_suspend:
+                info = self._sessions.get(sid)
+                if not info:
+                    continue
+                logger.info(
+                    "Idle > %ds: suspending %s", SUSPEND_IDLE_SECONDS, sid[:8],
+                )
+                try:
+                    await self._backend.suspend_session(sid)
+                    info["suspended"] = True
+                except Exception as e:
+                    logger.warning("Suspend failed for %s: %s", sid[:8], e)

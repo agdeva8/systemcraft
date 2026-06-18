@@ -855,6 +855,13 @@ async def heartbeat_ws(websocket: WebSocket, session_id: str):
         await websocket.close(code=4004)
         return
 
+    # If the session machines were suspended while the tab was closed, wake
+    # them before counting this reconnect as live. Blocks up to ~30s.
+    try:
+        await session_manager.ensure_resumed(session_id)
+    except Exception as e:
+        logger.warning("ensure_resumed failed for %s: %s", session_id[:8], e)
+
     session_manager.register_ws(session_id)
 
     try:

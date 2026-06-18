@@ -45,6 +45,10 @@ FLY_API_BASE = os.getenv("FLY_API_BASE", "https://api.machines.dev/v1")
 FLY_API_TOKEN = os.getenv("FLY_API_TOKEN", "")
 FLY_ORG = os.getenv("FLY_ORG", "personal")
 FLY_REGION = os.getenv("FLY_REGION", "iad")
+# Per-environment session app prefix. Prod = "sc"; stage = "scs". Cleanup
+# only matches apps with this prefix, so envs don't delete each other's
+# session apps.
+SESSION_APP_PREFIX = os.getenv("SESSION_APP_PREFIX", "sc")
 
 
 class FlyExecHandle:
@@ -129,8 +133,8 @@ class FlyBackend:
         )
 
     def _app_name(self, session_id: str) -> str:
-        # Fly app names: sc-<session_id>  (use first 8 chars for brevity)
-        return f"sc-{session_id[:8]}"
+        # Fly app names: <PREFIX>-<session_id>  (use first 8 chars for brevity)
+        return f"{SESSION_APP_PREFIX}-{session_id[:8]}"
 
     def _machine_name(self, session_id: str, component: str) -> str:
         return f"{self._app_name(session_id)}-{component}"
@@ -415,8 +419,110 @@ class FlyBackend:
         self._app_ips.pop(session_id, None)
         await self._delete_app(session_id)
 
+    async def suspend_session(self, session_id: str) -> None:
+        """Suspend all machines in the session app.
+
+        Each machine retains its disk + memory state but stops billing for
+        compute until resumed. Best-effort and idempotent: missing app /
+        already-suspended machines are silently ignored.
+        """
+        app_name = self._app_name(session_id)
+        # Best effort: stop k6 traffic first so it doesn't keep hammering a
+        # suspended app. Ignore failures.
+        try:
+            await self.set_k6_vus(session_id, 0, '')
+        except Exception:
+            pass
+        async with self._client() as client:
+            try:
+                resp = await client.get(f"/apps/{app_name}/machines")
+            except Exception as e:
+                logger.debug("suspend: list machines failed for %s: %s", app_name, e)
+                return
+            if resp.status_code == 404:
+                return
+            if resp.status_code != 200:
+                logger.warning("suspend: list machines %s → %s", app_name, resp.status_code)
+                return
+            machines = resp.json() if isinstance(resp.json(), list) else []
+            for m in machines:
+                mid = m.get("id")
+                state = m.get("state", "")
+                if not mid or state in ("suspended", "stopped", "destroyed", "destroying"):
+                    continue
+                try:
+                    sresp = await client.post(f"/apps/{app_name}/machines/{mid}/suspend")
+                    if sresp.status_code not in (200, 204):
+                        logger.warning(
+                            "suspend %s/%s → %s %s",
+                            app_name, mid[:12], sresp.status_code, sresp.text[:200],
+                        )
+                except Exception as e:
+                    logger.debug("suspend %s/%s failed: %s", app_name, mid[:12], e)
+            logger.info("Suspended session %s (%d machines)", session_id[:8], len(machines))
+
+    async def resume_session(self, session_id: str) -> None:
+        """Start all suspended machines in the session app and wait for healthy state."""
+        app_name = self._app_name(session_id)
+        async with self._client() as client:
+            try:
+                resp = await client.get(f"/apps/{app_name}/machines")
+            except Exception as e:
+                logger.debug("resume: list machines failed for %s: %s", app_name, e)
+                return
+            if resp.status_code != 200:
+                logger.warning("resume: list machines %s → %s", app_name, resp.status_code)
+                return
+            machines = resp.json() if isinstance(resp.json(), list) else []
+            started_ids = []
+            for m in machines:
+                mid = m.get("id")
+                state = m.get("state", "")
+                if not mid or state == "started":
+                    continue
+                try:
+                    sresp = await client.post(f"/apps/{app_name}/machines/{mid}/start")
+                    if sresp.status_code in (200, 204):
+                        started_ids.append(mid)
+                    else:
+                        logger.warning(
+                            "resume start %s/%s → %s %s",
+                            app_name, mid[:12], sresp.status_code, sresp.text[:200],
+                        )
+                except Exception as e:
+                    logger.debug("resume start %s/%s failed: %s", app_name, mid[:12], e)
+
+            # Wait until every started machine reports state=started. Block up
+            # to 30s so callers see a usable session after resume returns.
+            deadline = time.time() + 30.0
+            pending = set(started_ids)
+            while pending and time.time() < deadline:
+                await asyncio.sleep(1.0)
+                for mid in list(pending):
+                    try:
+                        rresp = await client.get(f"/apps/{app_name}/machines/{mid}")
+                        if rresp.status_code == 200 and rresp.json().get("state") == "started":
+                            pending.discard(mid)
+                    except Exception:
+                        pass
+            if pending:
+                logger.warning(
+                    "Resume %s: %d/%d machines not yet started after 30s",
+                    session_id[:8], len(pending), len(started_ids),
+                )
+            else:
+                logger.info(
+                    "Resumed session %s (%d machines)", session_id[:8], len(started_ids),
+                )
+
     async def destroy_all_sessions(self) -> None:
-        """Delete all orphan session apps matching sc-* pattern."""
+        """Delete orphan session apps for this environment only.
+
+        Matches apps starting with `<SESSION_APP_PREFIX>-` so prod cleanup
+        never touches stage apps and vice-versa. Excludes `sc-images`
+        registry app explicitly.
+        """
+        prefix = f"{SESSION_APP_PREFIX}-"
         async with self._client() as client:
             try:
                 resp = await client.get(f"/apps?org_slug={FLY_ORG}")
@@ -425,7 +531,7 @@ class FlyBackend:
                 apps = resp.json().get("apps", [])
                 for app in apps:
                     name = app.get("name", "")
-                    if name.startswith("sc-") and len(name) > 3 and name != "sc-images":
+                    if name.startswith(prefix) and len(name) > len(prefix) and name != "sc-images":
                         try:
                             await client.delete(f"/apps/{name}")
                             logger.info("Startup cleanup: deleted orphan app %s", name)
