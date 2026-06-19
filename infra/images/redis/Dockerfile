@@ -1,4 +1,4 @@
-FROM redis:7-alpine
+FROM redis:7.4-alpine
 
 RUN apk add --no-cache python3 py3-pip && \
     pip3 install --break-system-packages websockets

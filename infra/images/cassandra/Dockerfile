@@ -1,4 +1,4 @@
-FROM cassandra:4.1
+FROM cassandra:4.1.7
 
 # Cassandra 4.1 ships cqlsh + nodetool. Add Python+websockets for term_service.py
 # (the in-container PTY bridge) plus interactive shell tooling for the live console.

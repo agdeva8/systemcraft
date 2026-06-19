@@ -48,12 +48,23 @@ fly_deploy() {
 
 fly_health_check() {
   local url="$1"
-  log "health check: $url/health"
-  if curl -sf -m 10 "$url/health" >/dev/null; then
-    log "health OK"
-  else
-    warn "health check failed (machine may still be warming up)"
-  fi
+  local attempts="${FLY_HEALTH_ATTEMPTS:-6}"
+  local sleep_s="${FLY_HEALTH_SLEEP:-10}"
+  log "health check: $url/health (up to $attempts attempts, ${sleep_s}s apart)"
+  local i=1
+  while [[ $i -le $attempts ]]; do
+    if curl -sf -m 10 "$url/health" >/dev/null; then
+      log "health OK (attempt $i)"
+      return 0
+    fi
+    if [[ $i -lt $attempts ]]; then
+      warn "health check attempt $i/$attempts failed — retrying in ${sleep_s}s"
+      sleep "$sleep_s"
+    fi
+    i=$((i + 1))
+  done
+  err "health check failed after $attempts attempts — aborting"
+  exit 1
 }
 
 vercel_deploy_prod() {

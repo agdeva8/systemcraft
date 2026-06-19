@@ -1,4 +1,4 @@
-FROM postgres:15-bookworm
+FROM postgres:15.10-bookworm
 
 RUN apt-get update && apt-get install -y python3 python3-pip && \
     pip3 install websockets --break-system-packages && \

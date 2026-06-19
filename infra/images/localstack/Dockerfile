@@ -1,4 +1,4 @@
-FROM localstack/localstack:4
+FROM localstack/localstack:4.0
 
 ENV SERVICES=s3
 ENV PERSISTENCE=0
