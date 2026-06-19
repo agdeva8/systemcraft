@@ -7,6 +7,7 @@ import re
 import time
 import traceback
 import uuid
+from collections import deque
 from pathlib import Path
 from typing import Optional
 
@@ -84,6 +85,8 @@ _socratic_prompt: Optional[str] = None
 AI_API_KEY = os.getenv("AI_API_KEY", "")
 AI_BASE_URL = os.getenv("AI_BASE_URL", "https://integrate.api.nvidia.com/v1")
 AI_MODEL = os.getenv("AI_MODEL", "qwen/qwen3-coder-480b-a35b-instruct")
+
+BOOT_STREAM_TIMEOUT = int(os.getenv("BOOT_STREAM_TIMEOUT", "120"))
 
 
 def get_socratic_prompt() -> str:
@@ -336,7 +339,7 @@ async def boot_stream(session_id: str):
         try:
             while True:
                 try:
-                    event = await asyncio.wait_for(queue.get(), timeout=120)
+                    event = await asyncio.wait_for(queue.get(), timeout=BOOT_STREAM_TIMEOUT)
                     yield f"data: {json.dumps(event)}\n\n"
                     if event.get("done"):
                         return
@@ -533,14 +536,21 @@ async def resume_saved_session(saved_id: str, x_user_tag: str = Header("")):
 
 # ── Component Management ───────────────────────────────────────────────────────
 
-_sse_queues: dict[str, list] = {}  # session_id → list of pending SSE events
+_SSE_QUEUE_MAXLEN = int(os.getenv("SSE_QUEUE_MAXLEN", "200"))
+_sse_queues: dict[str, deque] = {}  # session_id → bounded deque of pending SSE events
 
 
 def _enqueue_sse(session_id: str, event: dict) -> None:
-    """Queue a component lifecycle event for the session's SSE stream."""
-    if session_id not in _sse_queues:
-        _sse_queues[session_id] = []
-    _sse_queues[session_id].append(event)
+    """Queue a component lifecycle event for the session's SSE stream.
+
+    Bounded deque drops the oldest event if no consumer drains in time —
+    keeps memory finite for long-lived sessions whose SSE tab is closed.
+    """
+    q = _sse_queues.get(session_id)
+    if q is None:
+        q = deque(maxlen=_SSE_QUEUE_MAXLEN)
+        _sse_queues[session_id] = q
+    q.append(event)
 
 
 @app.post("/api/session/{session_id}/component")
@@ -1823,6 +1833,9 @@ async def logs_stream(session_id: str, grep: str = "", caseSensitive: bool = Fal
             return
 
         while True:
+            if not session_manager.get_session_info(session_id):
+                yield f"data: {json.dumps({'error': 'session destroyed'})}\n\n"
+                return
             try:
                 entry = await asyncio.wait_for(queue.get(), timeout=30)
                 # Apply grep filter client-side if specified

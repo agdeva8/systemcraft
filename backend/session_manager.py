@@ -49,6 +49,9 @@ SUSPEND_IDLE_SECONDS = int(os.getenv("SUSPEND_IDLE_SECONDS", "180"))
 DESTROY_AFTER_DISCONNECT_SECONDS = int(
     os.getenv("DESTROY_AFTER_DISCONNECT_SECONDS", "600")
 )
+# Upper bound for a single resume_session call to the backend. Prevents
+# heartbeat WS handlers from hanging forever on a stalled Fly Machines API.
+RESUME_TIMEOUT_SECONDS = int(os.getenv("RESUME_TIMEOUT_SECONDS", "30"))
 
 VU_SCALE_FACTOR = 10
 MAX_ACTUAL_VUS = 200
@@ -124,13 +127,17 @@ class SessionManager:
         """
         return self._backend_ids.get(session_id, session_id)
 
-    async def _run_in_container(self, session_id: str, cmd: list[str]) -> str:
+    async def _run_in_container(self, session_id: str, cmd: list[str], overall_timeout: float = 15.0) -> str:
         handle = await self._backend.exec_in_component(self._bid(session_id), 'session', cmd, tty=False)
+        deadline = asyncio.get_event_loop().time() + overall_timeout
         chunks = []
         try:
             while True:
+                remaining = deadline - asyncio.get_event_loop().time()
+                if remaining <= 0:
+                    break
                 try:
-                    chunk = await asyncio.wait_for(handle.recv(), timeout=10.0)
+                    chunk = await asyncio.wait_for(handle.recv(), timeout=remaining)
                     if not chunk:
                         break
                     chunks.append(chunk)
@@ -1008,10 +1015,20 @@ class SessionManager:
             return
         logger.info("Resuming suspended session %s", session_id[:8])
         try:
-            await self._backend.resume_session(session_id)
+            await asyncio.wait_for(
+                self._backend.resume_session(self._bid(session_id)),
+                timeout=RESUME_TIMEOUT_SECONDS,
+            )
             info["suspended"] = False
+        except asyncio.TimeoutError:
+            logger.warning(
+                "Resume timed out (%ss) for %s",
+                RESUME_TIMEOUT_SECONDS, session_id[:8],
+            )
+            raise
         except Exception as e:
             logger.warning("Resume failed for %s: %s", session_id[:8], e)
+            raise
 
     # ------------------------------------------------------------------
     # Session save / resume
