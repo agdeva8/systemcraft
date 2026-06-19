@@ -188,6 +188,7 @@ export default function AiPanel({ sessionId, codeContext, terminalContext, onClo
   }, [])
 
   const abortRef = useRef(null)
+  const mountedRef = useRef(true)
 
   const send = useCallback(() => {
     if (!input.trim() || loading) return
@@ -200,6 +201,7 @@ export default function AiPanel({ sessionId, codeContext, terminalContext, onClo
     const apiHistory = history.slice(0, -1).map(m => ({ role: m.role, content: m.content }))
     abortRef.current = streamAssist(sessionId, userMsg.content, apiHistory, codeContext, terminalContext, {
       onToken: (token) => {
+        if (!mountedRef.current) return
         setMessages(h => {
           const updated = [...h]
           const last = updated[updated.length - 1]
@@ -207,8 +209,11 @@ export default function AiPanel({ sessionId, codeContext, terminalContext, onClo
           return updated
         })
       },
-      onDone: () => setLoading(false),
+      onDone: () => {
+        if (mountedRef.current) setLoading(false)
+      },
       onError: (err) => {
+        if (!mountedRef.current) return
         setMessages(h => {
           const updated = [...h]
           updated[updated.length - 1] = { role: 'assistant', content: `Error: ${err}` }
@@ -220,7 +225,10 @@ export default function AiPanel({ sessionId, codeContext, terminalContext, onClo
   }, [input, loading, messages, sessionId, codeContext, terminalContext])
 
   useEffect(() => {
-    return () => abortRef.current?.()
+    return () => {
+      mountedRef.current = false
+      abortRef.current?.()
+    }
   }, [])
 
   const bodyProps = { messages, setMessages, input, setInput, loading, send, codeContext, terminalContext, bottomRef }

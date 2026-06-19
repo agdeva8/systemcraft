@@ -33,7 +33,9 @@ export function waitForBoot(session_id, { onProgress, timeoutMs = 180000 } = {})
           if (data.error) reject(new Error(data.error))
           else resolve(data)
         }
-      } catch {}
+      } catch (err) {
+        console.warn('boot event parse failed', err, e.data)
+      }
     }
 
     es.onerror = () => {
@@ -115,6 +117,10 @@ export async function sendDiagnose(session_id, message, context) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message, context }),
   })
+  if (!res.ok) {
+    const body = await res.text().catch(() => '')
+    throw new Error(`diagnose failed: ${res.status} ${body}`.trim())
+  }
   return res.json()
 }
 
@@ -144,7 +150,9 @@ export function streamAssist(session_id, message, history, code_context, termina
             if (data.error) { onError?.(data.error); return }
             if (data.done) { onDone?.(); return }
             if (data.token) onToken?.(data.token)
-          } catch {}
+          } catch (err) {
+            console.warn('assist event parse failed', err, line)
+          }
         }
       }
       onDone?.()
@@ -621,8 +629,11 @@ export function createHeartbeatWs(sessionId, { onOpen, onClose } = {}) {
     cleanup: () => {
       destroyed = true
       clearInterval(pingInterval)
-      if (ws && ws.readyState <= WebSocket.OPEN) {
+      if (!ws) return
+      if (ws.readyState === WebSocket.OPEN) {
         ws.close()
+      } else if (ws.readyState === WebSocket.CONNECTING) {
+        ws.onopen = () => ws.close()
       }
     },
   }

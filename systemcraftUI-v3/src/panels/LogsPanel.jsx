@@ -243,7 +243,7 @@ export default function LogsPane({ sessionId }) {
     es.onmessage = (e) => {
       try {
         const data = JSON.parse(e.data)
-        if (data.error || !data.logs?.length) return
+        if (data.error || !Array.isArray(data.logs) || data.logs.length === 0) return
         if (pausedRef.current) {
           bufferRef.current.push(...data.logs)
           setBufferCount(bufferRef.current.length)
@@ -253,7 +253,9 @@ export default function LogsPane({ sessionId }) {
             return merged.slice(-MAX_LINES)
           })
         }
-      } catch {}
+      } catch (err) {
+        console.warn('logs event parse failed', err, e.data)
+      }
     }
     es.onerror = () => setStreamActive(false)
     es.onopen = () => setStreamActive(true)

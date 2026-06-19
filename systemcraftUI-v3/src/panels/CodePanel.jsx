@@ -293,8 +293,9 @@ export default function CodePanel({ onApply, onContextChange, onAiOpen }) {
       .then(data => {
         setFileContents(prev => ({ ...prev, [activeFile]: data.content || '' }))
       })
-      .catch(() => {
-        setFileContents(prev => ({ ...prev, [activeFile]: '// Failed to load file' }))
+      .catch((err) => {
+        console.warn('fetchCodefile failed', activeFile, err)
+        setFileContents(prev => ({ ...prev, [activeFile]: `// Failed to load file: ${err?.message ?? err}` }))
       })
       .finally(() => {
         setFileLoading(prev => ({ ...prev, [activeFile]: false }))

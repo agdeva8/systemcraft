@@ -9,11 +9,8 @@ import Session from './components/Session'
 import Scorecard from './components/Scorecard'
 import { getUserTag, getUsername } from './lib/user'
 import { fetchCatalog, createSession, destroySession, getSessionInfo, registerUser, waitForBoot } from './lib/api'
-import { SHELVES, SCENARIOS, TECHNOLOGIES, ALL_CONCEPTS } from './data'
 
 let _isPageRefreshing = false
-
-const STATIC_CATALOG = { shelves: SHELVES, scenarios: SCENARIOS, technologies: TECHNOLOGIES, all_concepts: ALL_CONCEPTS }
 
 // ── Shared catalog context via prop drilling ──────────────────────────────────
 
@@ -370,6 +367,24 @@ function ScenarioRoute({ catalog }) {
     async function boot() {
       const concept = catalog.all_concepts?.find(c => c.slug === scenario.target)
       const launchConcept = concept ?? { slug: scenario.target, scenario: id, state: 'state0_baseline', title: scenario.name }
+
+      const lastSessionId = localStorage.getItem('sc_last_scenario_' + id)
+      if (lastSessionId) {
+        try {
+          const info = await getSessionInfo(lastSessionId)
+          if (info) {
+            setView({ ...launchConcept, session_id: lastSessionId })
+            setSessionLoading(false)
+            if (info.boot_status === 'booting') {
+              waitForBoot(lastSessionId, { onProgress: setBootProgress }).catch((err) => {
+                setSessionError(err.message || 'Session boot failed')
+              })
+            }
+            return
+          }
+        } catch {}
+      }
+
       try {
         const s = await createSession({
           scenario: id,
@@ -377,12 +392,14 @@ function ScenarioRoute({ catalog }) {
           concept_target: scenario.target,
           user_tag: userTag,
         })
-        if (s.status === 'booting') {
-          await waitForBoot(s.session_id, { onProgress: setBootProgress })
-        }
         localStorage.setItem('sc_last_scenario_' + id, s.session_id)
         setView({ ...launchConcept, session_id: s.session_id })
         setSessionLoading(false)
+        if (s.status === 'booting') {
+          waitForBoot(s.session_id, { onProgress: setBootProgress }).catch((err) => {
+            setSessionError(err.message || 'Session boot failed')
+          })
+        }
       } catch (err) {
         setSessionError(err.message || 'Session creation failed')
         setView({ ...launchConcept, session_id: null })
@@ -425,12 +442,14 @@ function ScorecardRoute() {
 // ── Root App ──────────────────────────────────────────────────────────────────
 
 function AppInner() {
-  const [catalog, setCatalog] = useState(STATIC_CATALOG)
+  const [catalog, setCatalog] = useState(null)
 
   useEffect(() => {
     fetchCatalog()
       .then(setCatalog)
-      .catch(() => {})
+      .catch((err) => {
+        console.error('fetchCatalog failed', err)
+      })
   }, [])
 
   useEffect(() => {

@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { C } from '../theme'
-import { ALL_CONCEPTS as STATIC_ALL_CONCEPTS } from '../data'
 
 // Tier badge helpers — not hex, just class-mapped labels
 const TIER_CLASS = { T1: 'sc-badge--t1', T2: 'sc-badge--t2', T3: 'sc-badge--t3' }
@@ -157,8 +156,8 @@ function ConceptCard({ c, onLaunch }) {
 }
 
 /* ── Technology card ──────────────────────────────────────────────────── */
-function TechCard({ tech, onLaunch }) {
-  const concept = STATIC_ALL_CONCEPTS.find(c => c.slug === tech.launchSlug)
+function TechCard({ tech, onLaunch, allConcepts }) {
+  const concept = allConcepts.find(c => c.slug === tech.launchSlug)
   const disabled = tech.enabled === false
   const [hover, setHover] = useState(false)
   const techKey = tech.id?.toLowerCase() || ''
@@ -206,7 +205,7 @@ function TechCard({ tech, onLaunch }) {
 
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
         {tech.concepts.slice(0, 4).map(slug => {
-          const c = STATIC_ALL_CONCEPTS.find(x => x.slug === slug)
+          const c = allConcepts.find(x => x.slug === slug)
           return c ? <TechTag key={slug} tag={c.title.length > 20 ? slug.replace(/-/g, ' ') : c.title} /> : null
         })}
         {tech.concepts.length > 4 && (
@@ -600,7 +599,7 @@ export default function Landing({ onLaunch, catalog }) {
               <SearchEmpty query={search.trim()} label="technologies" />
             ) : (
             <div className="grid gap-4" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))' }}>
-              {filteredTechnologies.map(tech => <TechCard key={tech.id} tech={tech} onLaunch={onLaunch} />)}
+              {filteredTechnologies.map(tech => <TechCard key={tech.id} tech={tech} onLaunch={onLaunch} allConcepts={ALL_CONCEPTS} />)}
             </div>
             )}
           </div>
